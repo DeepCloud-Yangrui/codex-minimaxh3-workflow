@@ -120,6 +120,10 @@ def inspect(shot, row):
 
 def dispatch(source, stage, has_quota):
     """Called after recheck and before reservation. Never sends a local review card."""
+    if "_runplan" in source:
+        binding=source["_runplan"]
+        need(has_quota and isinstance(binding,dict) and "identity" in source and
+             set(binding)=={"ledger_id","revision","digest"},"分组项目须使用登记的 h3quota 账本")
     if "_managed" not in source:
         return
     flag = source["_managed"]

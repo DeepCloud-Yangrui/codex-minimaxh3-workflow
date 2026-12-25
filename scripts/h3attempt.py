@@ -109,6 +109,8 @@ def mark_sent(ledger,rid):
         db.execute('BEGIN IMMEDIATE')
         rows=batch(db,rid)
         require(rows and all(r[1]=='reserved' for r in rows),'Stale reservation')
+        import h3gate
+        h3gate.before_send(db,ledger,rid,rows)
         db.execute("UPDATE dispatches SET state='sent' WHERE reservation=?",(rid,))
         for r in rows:
             log(db,rid,r[0],'sent','Check receipt before retry')

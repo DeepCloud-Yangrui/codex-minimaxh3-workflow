@@ -118,10 +118,26 @@ def _install(db,p,migration=False):
     return p
 
 
+def binding(plan):
+    p=validate_plan(plan)
+    return {k:p[k] for k in ('ledger_id','revision','digest')}
+
+
+def _location(db,path):
+    location=str(Path(path).resolve())
+    db.execute('CREATE TABLE IF NOT EXISTS registered_location(location TEXT)')
+    old=db.execute('SELECT location FROM registered_location').fetchone()
+    if old:
+        require(old[0]==location,'Register a revision on the original ledger only')
+    else:
+        db.execute('INSERT INTO registered_location VALUES(?)',(location,))
+
+
 def register(path,plan):
     p=validate_plan(plan)
     with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=rw',uri=True)) as db, db:
         db.execute('BEGIN IMMEDIATE')
+        _location(db,path)
         return _install(db,p)
 
 
@@ -149,6 +165,7 @@ def migrate_copy(old,plan,out):
                     return prior
             with db:
                 db.execute('BEGIN IMMEDIATE')
+                _location(db,out)
                 _install(db,p,True)
                 conflicts=[]
                 for key,shot,video,images,output,_ in rows:

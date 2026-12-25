@@ -170,6 +170,12 @@ def launch(args, before_dispatch=None):
     from h3first import dispatch
     for src in sources:
         dispatch(src,args.stage,before_dispatch is not None)
+    from h3quota import LedgerCharge
+    if any('_runplan' in s or '_managed' in s for s in sources) or ledger is not None:
+        require(type(before_dispatch) is LedgerCharge and ledger is not None and
+                before_dispatch.ledger==Path(ledger).resolve(),'Managed jobs need a real h3quota ledger')
+    if any('_runplan' in s for s in sources):
+        require(all('_runplan' in s for s in sources),'Mixed bound and independent batch')
     out = args.out.resolve()
     if out.exists() or out.is_symlink():
         raise FileExistsError(out)
@@ -179,7 +185,6 @@ def launch(args, before_dispatch=None):
         staged = Path(work)/'ready'
         staged.mkdir()
         tag = package(staged,names,identities,sources,jobs,args,before_dispatch is not None,known)
-        from h3quota import LedgerCharge
         if type(before_dispatch) is LedgerCharge:
             state=before_dispatch(jobs,identities,args.stage,out,staged)
         elif before_dispatch is not None:

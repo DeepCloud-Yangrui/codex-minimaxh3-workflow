@@ -44,7 +44,7 @@ def reserve(path, jobs, stage, out):
     return reserve_prepared(path,prepared,identities,stage,out)
 
 
-def reserve_prepared(path, jobs, identities, stage, out, packed=None, tag=None):
+def reserve_prepared(path, jobs, identities, stage, out, packed=None, tag=None, staged=None):
     require(jobs and stage in ('frames','all') and not out.exists(), 'Choose a new output folder')
     require(identities,'Add a project identity to every budgeted job')
     rows=[]
@@ -53,7 +53,7 @@ def reserve_prepared(path, jobs, identities, stage, out, packed=None, tag=None):
         images={'first_frame':1,'first_last_frame':2,'existing_first_generate_last_frame':1}.get(j['mode'],0)
         require(stage=='all' or images>0,'No requested image in this job')
         rows.append((ids, int(stage=='all'),images))
-    return reserve_batch(path,rows,out,packed,tag)
+    return reserve_batch(path,rows,out,packed,tag,staged)
 
 
 def failed_attempt(db, who, video):
@@ -81,7 +81,7 @@ def failed_attempt(db, who, video):
     return key
 
 
-def reserve_batch(path, rows, out, packed=None, tag=None):
+def reserve_batch(path, rows, out, packed=None, tag=None, staged=None):
     """Reserve a batch with remote assets. Callers verify the compiled identity again at dispatch."""
     require(rows and not Path(out).exists(), 'Use a new batch output')
     require(Path(path).is_file(),'Initialize the production budget first')
@@ -93,7 +93,21 @@ def reserve_batch(path, rows, out, packed=None, tag=None):
         h3attempt.schema(db)
         from h3runplan import writable
         registered=writable(db)
-        require(not registered,'Registered plan is read-only until group checks are installed')
+        import h3gate
+        from h3project import digest
+        from studio import read
+        sources=None
+        archive=None
+        if staged:
+            staged=Path(staged)
+            receipt=read(staged/'receipt.json')
+            require(receipt['tag']==tag and len(rows)==len(receipt['names']),'Wrong packed batch')
+            sources=read(staged/'local-inputs.json')
+            sources=[sources[name]['job'] for name in receipt['names']]
+            archive=digest(staged/'request.zip')
+            require(h3attempt.recipes(staged/'request.zip',receipt['identities'],receipt['stage'])==packed,
+                    'Wrong packed recipe')
+        approval=h3gate.preflight(db,registered,path,rows,sources)
         plan=summary(db)['plan']
         for who,v,n in rows:
             require(type(v) is int and type(n) is int and v in (0,1) and 0<=n<=2 and v+n>0,
@@ -114,6 +128,7 @@ def reserve_batch(path, rows, out, packed=None, tag=None):
             db.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?)',
                        (key,shot,v,n,str(out.resolve()),datetime.now(timezone.utc).isoformat()))
             h3attempt.insert(db,who,v,packed,rid,plan.get('revision'),tag)
+        h3gate.remember(db,rid,sources,rows,approval,archive)
         result=summary(db)
         result['reservation_id']=rid
         require(result['images']<=plan['images'],'Image limit reached')
@@ -132,7 +147,7 @@ class LedgerCharge:
         from studio import read,save
         receipt=read(staged/'receipt.json')
         packed=h3attempt.recipes(staged/'request.zip',identities,stage)
-        state=reserve_prepared(self.ledger,jobs,identities,stage,out,packed,receipt['tag'])
+        state=reserve_prepared(self.ledger,jobs,identities,stage,out,packed,receipt['tag'],staged)
         save(staged/'reservation.json',dict(ledger=str(self.ledger),reservation_id=state['reservation_id']))
         print(json.dumps(state,ensure_ascii=False),flush=True)
         return state

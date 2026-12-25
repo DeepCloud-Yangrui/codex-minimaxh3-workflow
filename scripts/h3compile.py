@@ -108,7 +108,7 @@ def make_job(root, shot, spec, opt, context, catalog, dep_info):
                         shot_id=sid, take_id=opt["take_id"], attempt_id=opt["attempt_id"],
                         **{k:opt[k] for k in ("purpose","retry_of") if k in opt}))
     allowed = GENERATION | {"take_id","attempt_id","purpose","retry_of","video_prompt",
-                            "bindings","source_in","map","depends_on","continue_from","constraints"}
+                            "bindings","source_in","map","depends_on","continue_from","constraints","reason"}
     need(set(opt) <= allowed, f"{sid} 未知字段 {sorted(set(opt)-allowed)}，请核对")
     beats = shot["action_beats"]
     text = [shot[k] for k in ("purpose","scale","camera","gaze","motion","margin")]
@@ -119,6 +119,10 @@ def make_job(root, shot, spec, opt, context, catalog, dep_info):
                video_prompt=opt.get("video_prompt", draft), frames=shot["gen_frames"],
                width=opt.get("width",context["width"]), height=opt.get("height",context["height"]))
     job.update({k:v for k,v in opt.items() if k in GENERATION})
+    if "runplan" in spec:
+        job["_runplan"]=spec["runplan"]
+    if "reason" in opt:
+        job["reason"]=opt["reason"]
     bindings = opt.get("bindings", [])
     for ref in shot.get("refs", []):
         if ref.get("audit_only") is True:
@@ -304,6 +308,7 @@ def prepare(root, board, specname, confirmation=None):
 def recheck(job):
     """Called before validation or dispatch. Old copies must not bypass a changed selection."""
     lock = job["_compiled"]
+    need("_runplan" not in job or isinstance(job["_runplan"],dict),"拍摄计划标识有误")
     sid = job["identity"]["shot_id"]
     entries = prepare(lock["root"],lock["board"],lock["spec"],lock["confirmation"])
     row = entries.get(sid,{})
