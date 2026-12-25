@@ -158,7 +158,7 @@ def measure(path, cuts, expected, boxes, warnings):
     return rows, areas
 
 
-def extract(source, out, cfg, root=None, session=None):
+def extract(source, out, cfg, root=None, session=None, trial=False):
     source, out = Path(source), Path(out)
     raw = source.is_file()
     if raw:
@@ -204,6 +204,21 @@ def extract(source, out, cfg, root=None, session=None):
         values = [r["local"].get(idx) for r in rows]
         add(box["name"]+" 局部停顿", spans([x is not None and x <= 0.8 for x in values],
                                            rows, math.ceil(.4*fps)))
+    mode = "marked" if cfg.get("events") else ("assisted" if boxes else "blind")
+    watch = None
+    if trial:
+        import h3watch
+        must(not cfg.get("events"), "separate known events from experimental detection")
+        watch = h3watch.inspect(path, dict(cuts, frames=rows), cfg.get("watch"))
+        mode = "assisted"
+        warnings.append("实验提示只供人工复核，未自动批准或补拍")
+        for index, item in enumerate(watch["alerts"] + watch["pending"]):
+            f = item["frame"]
+            label = f"#{index} " + item["part"] + " · 待核 · " + item["reason"]
+            alerts.append(dict(kind=label, **{"from": f, "to": f+1}))
+            events.append((f-offset, label))
+    elif cfg.get("watch"):
+        warnings.append("实验检查未开启。常规结果不含持物语义判断")
     reasons = windows(rows, events)
     out.mkdir(parents=True, exist_ok=False)
     for i, rgb in enumerate(edit.decode(path, cuts["width"], cuts["height"], n)):
@@ -234,7 +249,7 @@ def extract(source, out, cfg, root=None, session=None):
         with Image.open(p) as ref:
             ref.convert("RGB").save(out/name)
         refs.append(dict(image=name, sha256=edit.sha(p)))
-    report = dict(project=cuts["project_id"], edit=cuts["edit_id"], fps=fps, start=offset,
+    report = dict(mode=mode, watch=watch, project=cuts["project_id"], edit=cuts["edit_id"], fps=fps, start=offset,
                   movie_sha256=digest, boxes=boxes, rows=rows, alerts=alerts,
                   refs=refs, session=session, warnings=warnings, visual_review="pending",
                   thresholds=dict(black_luma=20, black_fraction=.98, consecutive_repeats=2,
@@ -265,7 +280,7 @@ pre{white-space:pre-wrap}mark{background:#9ee4cf}#note{width:33vw}
 <aside id="state"></aside><pre id="list"></pre><script>
 const d=@DATA@,el=id=>document.getElementById(id),rows=d.rows.filter(r=>r.image),notes=[],s=d.session;
 let pos=0;
-el('title').textContent=d.project+' / '+d.edit+' · 取证 '+rows.length+' 帧 · 人工复核待定';
+el('title').textContent=({marked:'指定事件',assisted:'带框辅助',blind:'无提示扫描'})[d.mode]+' · '+d.project+' / '+d.edit+' · 取证 '+rows.length+' 帧 · 人工复核待定';
 el('warnings').textContent=d.warnings.join('　');
 el('state').textContent=s?'必须导出并导入本轮回执，浏览器内记录尚未生效。':'未关联审片会话，只可导出草稿，不能代替正式回执。';
 function put(parent,src,txt){let a=document.createElement('a'),img=new Image();img.src=src;img.alt=txt;
@@ -273,7 +288,10 @@ a.href=src;a.target='_blank';a.textContent=txt+' ';a.append(img);el(parent).appe
 d.refs.forEach((x,i)=>put('refs',x.image,'参考 '+(i+1)));
 function nearest(f){show(rows.reduce((p,x,i)=>Math.abs(x.frame-f)<Math.abs(rows[p].frame-f)?i:p,0))}
 d.alerts.forEach(x=>{let b=document.createElement('button');b.textContent=x.kind+' F'+x.from+'–'+(x.to-1);
-b.onclick=()=>nearest(x.from);el('alerts').append(b)});
+b.onclick=()=>{nearest(x.from);if(!d.watch)return;
+const w=[...d.watch.alerts,...d.watch.pending].find(r=>r.frame===x.from&&x.kind.includes(r.reason));
+if(w&&!el('note').value.trim()){el('part').value=w.part;el('note').value=w.reason;el('level').value='建议'}};
+el('alerts').append(b)});
 const canvas=el('curve'),ctx=canvas.getContext('2d'),u=1200/d.rows.length;
 canvas.onclick=e=>nearest(d.start+Math.floor(e.offsetX/canvas.clientWidth*d.rows.length));
 function show(i){pos=Math.min(rows.length-1,Math.max(0,i));let r=rows[pos];el('hero').src=r.image;
@@ -290,7 +308,7 @@ document.onkeydown=e=>{if(!e.target.closest('input,select,textarea')&&['ArrowLef
 let dirty=false;window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=''}};
 el('save').onclick=()=>{const r=rows[pos],note=el('note').value.trim(),part=el('part').value.trim();if(!note||!part)return;
 notes.push({id:'frame-'+crypto.randomUUID(),evidence:[r.frame,r.shot,r.take,r.source_frame,r.sha256],part,severity:el('level').value,note,status:'pending'});
-dirty=true;el('note').value='';el('list').textContent=notes.map(n=>'F'+n.evidence[0]+' '+n.severity+' '+n.part+' '+n.note).join('\n')};
+dirty=true;el('note').value='';el('part').value='';el('level').value='阻断';el('list').textContent=notes.map(n=>'F'+n.evidence[0]+' '+n.severity+' '+n.part+' '+n.note).join('\n')};
 el('export').onclick=()=>{let a=document.createElement('a');const data=s?{session:s.session,project:s.project,edit:s.edit,version:s.version,count:notes.length,notes}:notes;
 a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download=s?'review-receipt.json':'draft-notes.json';a.click();dirty=false};
 show(0)</script></html>"""
@@ -304,9 +322,10 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=Path)
     parser.add_argument("--session", type=Path)
     parser.add_argument("--labels", type=Path)
+    parser.add_argument("--trial", action="store_true", help="experimental assisted probes")
     args = parser.parse_args()
     result = extract(args.source, args.out, edit.load(args.config) if args.config else {},
-                     args.root, edit.load(args.session) if args.session else None)
+                     args.root, edit.load(args.session) if args.session else None, trial=args.trial)
     if args.labels:
         edit.save(args.out/"metrics.json", evaluate(result, edit.load(args.labels)))
     print(args.out/"index.html")
