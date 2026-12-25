@@ -179,9 +179,15 @@ def launch(args, before_dispatch=None):
         staged = Path(work)/'ready'
         staged.mkdir()
         tag = package(staged,names,identities,sources,jobs,args,before_dispatch is not None,known)
-        if before_dispatch is not None:
+        from h3quota import LedgerCharge
+        if type(before_dispatch) is LedgerCharge:
+            state=before_dispatch(jobs,identities,args.stage,out,staged)
+        elif before_dispatch is not None:
             before_dispatch(jobs,identities,args.stage,out)
         staged.rename(out)
+    if type(before_dispatch) is LedgerCharge:
+        from h3attempt import mark_sent
+        mark_sent(before_dispatch.ledger,state['reservation_id'])
     dest = BASE+'/'+tag
     print(tag,flush=True)
     try:
@@ -354,6 +360,13 @@ def fetch(out,wait,resume=False,parts=False):
             write_once(out/'tasks.json',task_data)
         else:
             require(not receipt.get('identities'), 'Missing task records')
+    if (out/'reservation.json').is_file():
+        from h3attempt import reconcile
+        record=read(out/'reservation.json')
+        if Path(record['ledger']).is_file():
+            reconcile(out,record['ledger'])
+        else:
+            print('账本不在原位置，保留本地回执，请用 h3attempt 核对。')
     tmp.unlink()
     save(out/'errors.json',errors)
     if errors:

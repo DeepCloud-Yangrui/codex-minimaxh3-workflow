@@ -44,7 +44,7 @@ def reserve(path, jobs, stage, out):
     return reserve_prepared(path,prepared,identities,stage,out)
 
 
-def reserve_prepared(path, jobs, identities, stage, out):
+def reserve_prepared(path, jobs, identities, stage, out, packed=None, tag=None):
     require(jobs and stage in ('frames','all') and not out.exists(), 'Choose a new output folder')
     require(identities,'Add a project identity to every budgeted job')
     rows=[]
@@ -53,7 +53,7 @@ def reserve_prepared(path, jobs, identities, stage, out):
         images={'first_frame':1,'first_last_frame':2,'existing_first_generate_last_frame':1}.get(j['mode'],0)
         require(stage=='all' or images>0,'No requested image in this job')
         rows.append((ids, int(stage=='all'),images))
-    return reserve_batch(path,rows,out)
+    return reserve_batch(path,rows,out,packed,tag)
 
 
 def failed_attempt(db, who, video):
@@ -73,15 +73,24 @@ def failed_attempt(db, who, video):
     require(len(matches)==1 and matches[0].get('status')=='failed' and
             matches[0].get('purpose','primary')==who['purpose'],
             'Retry requires a recorded failure for this take')
+    import h3attempt
+    record=matches[0]
+    require(record.get('stage',('all' if video else 'frames'))==('all' if video else 'frames'),
+            'Retry stage mismatch')
+    h3attempt.update(db,key,record,tag)
     return key
 
 
-def reserve_batch(path, rows, out):
+def reserve_batch(path, rows, out, packed=None, tag=None):
     """Reserve a batch with remote assets. Callers verify the compiled identity again at dispatch."""
     require(rows and not Path(out).exists(), 'Use a new batch output')
     require(Path(path).is_file(),'Initialize the production budget first')
     with closing(connect(path)) as db, db:
         db.execute('BEGIN IMMEDIATE')
+        import h3attempt
+        from uuid import uuid4
+        rid=uuid4().hex
+        h3attempt.schema(db)
         from h3runplan import writable
         registered=writable(db)
         require(not registered,'Registered plan is read-only until group checks are installed')
@@ -104,20 +113,33 @@ def reserve_batch(path, rows, out):
                 db.execute('INSERT INTO retries VALUES (?,?)',(prior,key))
             db.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?)',
                        (key,shot,v,n,str(out.resolve()),datetime.now(timezone.utc).isoformat()))
+            h3attempt.insert(db,who,v,packed,rid,plan.get('revision'),tag)
         result=summary(db)
+        result['reservation_id']=rid
         require(result['images']<=plan['images'],'Image limit reached')
         require(result['video']+len(result['pending'])<=plan['video'],
                 'Video limit reached, including remaining shots')
     return result
 
 
-def charge_dispatch(ledger):
-    require(Path(ledger).is_file(),'Initialize the production budget first')
-    def charge(jobs,identities,stage,out):
-        state=reserve_prepared(ledger,jobs,identities,stage,out)
+class LedgerCharge:
+    def __init__(self,ledger):
+        self.ledger=Path(ledger).resolve()
+        require(self.ledger.is_file(),'Initialize the production budget first')
+
+    def __call__(self,jobs,identities,stage,out,staged):
+        import h3attempt
+        from studio import read,save
+        receipt=read(staged/'receipt.json')
+        packed=h3attempt.recipes(staged/'request.zip',identities,stage)
+        state=reserve_prepared(self.ledger,jobs,identities,stage,out,packed,receipt['tag'])
+        save(staged/'reservation.json',dict(ledger=str(self.ledger),reservation_id=state['reservation_id']))
         print(json.dumps(state,ensure_ascii=False),flush=True)
         return state
-    return charge
+
+
+def charge_dispatch(ledger):
+    return LedgerCharge(ledger)
 
 
 def main():

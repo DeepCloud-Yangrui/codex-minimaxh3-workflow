@@ -67,10 +67,17 @@ class Quota(unittest.TestCase):
             q.reserve(self.path,[a],'all',self.r/'two')
 
     def test_keep_remaining_shots(self):
+        # Distinct takes isolate budget protection from duplicate-attempt checks.
+        def take(num):
+            path=self.job('S001',str(num))
+            data=studio.read(path)
+            data['identity']['take_id']='T0'+str(num)
+            studio.save(path,data)
+            return path
         for num in (1,2):
-            q.reserve(self.path,[self.job('S001',str(num))],'all',self.r/'out')
+            q.reserve(self.path,[take(num)],'all',self.r/'out')
         with self.assertRaisesRegex(ValueError,'remaining'):
-            q.reserve(self.path,[self.job('S001','3')],'all',self.r/'out')
+            q.reserve(self.path,[take(3)],'all',self.r/'out')
         state=q.reserve(self.path,[self.job('S002','1')],'all',self.r/'out')
         self.assertEqual((state['video'],state['images'],state['pending']),(3,3,[]))
 
