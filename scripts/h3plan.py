@@ -127,6 +127,15 @@ def analyze(root, data, *, route_fn=route):
             report["issues"].append(dict(shot_id=key, level=level, reason=message,
                                          review=report["shots"][max(0, i-1):i+2]))
 
+        if "camera_plan" in shot:
+            from h3action import compile_actions
+            from h3camera import propose_shots
+            from h3intent import camera_notes
+            need("action" in shot,"先填写 action 再使用 camera_plan")
+            camera=propose_shots(compile_actions(shot,shot["action"]),shot["camera_plan"],data.get("fps",24))
+            report.setdefault("camera_plans",{})[key]=camera
+            for note in camera_notes(camera):
+                issue(note["level"],note["reason"])
         report["coverage"][key] = h3beats.coverage(root, shot, cursor)
         if i == 0:
             for name in ("goal", "obstacle", "turn", "result", "emotion", "focus", "color", "rhythm"):

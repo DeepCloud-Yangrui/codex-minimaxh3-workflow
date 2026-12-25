@@ -15,6 +15,14 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def camera_options(report):
+    """Projected video counts, kept separate from blind measured comparisons."""
+    primary=report["primary"]
+    return [dict(name=option["name"],requests=option["requests"],
+                 extra_video=option["requests"]-primary["requests"],measured=False)
+            for option in [primary,*report["alternatives"]]]
+
+
 def timeline(takes, event=None):
     """Use all native frame boundaries in integer ticks. No stretched or held tails."""
     hz = math.lcm(*(t["fps"] for t in takes))

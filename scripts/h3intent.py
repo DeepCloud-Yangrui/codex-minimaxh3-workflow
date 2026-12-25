@@ -26,6 +26,11 @@ def mentions(text, term):
     return ""
 
 
+def camera_notes(camera):
+    return [dict(level="pending",field="camera_plan",reason=reason)
+            for reason in camera["issues"]]
+
+
 def audit(shot, option):
     """Review intended states separately from the observed pixels and camera blocking."""
     sid = shot["shot_id"]

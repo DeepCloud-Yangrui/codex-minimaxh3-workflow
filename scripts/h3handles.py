@@ -56,6 +56,37 @@ def handles(frames, fps=24, lead=6, trail=6, keep=None, available=None):
                 actual_lead=center, actual_trail=m-1-picks[-1], keep=keep or [])
 
 
+def action_handles(action,space,fps):
+    """Calculate the minimum legal take and bind each action to unique native frames."""
+    n=action["frames"]
+    lead,trail=space.get("lead",6),space.get("trail",6)
+    result=handles(n,fps,lead,trail,keep=space.get("keep"),available=space.get("gen_frames"))
+    if result["gen_frames"]>result["minimum"]:
+        why=space.get("length_reason")
+        must(isinstance(why,str) and why.strip(),"Longer take requires length_reason")
+    if "source_frames" in space:
+        picks=h3compile.timing(dict(edit_frames=n,gen_frames=result["gen_frames"]),
+                               {"map":space["source_frames"]},fps,[])["source_frames"]
+        must(picks==sorted(picks) and picks[0]>=lead and picks[-1]+trail<result["gen_frames"],
+             "Recheck handles for source_frames")
+        must(required(result["keep"],result["gen_frames"]).issubset(picks),"Missing protected frames")
+        result.update(source_frames=list(picks),source_in=picks[0],starts=[picks[0]],
+                      source_length=picks[-1]-picks[0]+1,actual_lead=picks[0],
+                      actual_trail=result["gen_frames"]-1-picks[-1])
+    issues=[]
+    mapping={}
+    for stage in action["phases"]:
+        selected=result["source_frames"][stage["start"]:stage["end"]]
+        mapping[stage["id"]]=selected
+        if stage["visibility"]!="must_show":
+            continue
+        if len(set(selected)) < (stage["min_frames"]*24+fps-1)//fps:
+            issues.append(stage["id"]+" 缺少足够独立动作帧")
+        if any(set(selected).intersection(mapping[k]) for k in stage["after"]):
+            issues.append(stage["id"]+" 与前置动作重复使用同一源帧，需另核分界")
+    return dict(result,issues=issues,phase_sources=mapping)
+
+
 def plan(board, spec, requests):
     """Return new copies, preserving the source recipe and existing manual maps."""
     board, spec = deepcopy(board), deepcopy(spec)
