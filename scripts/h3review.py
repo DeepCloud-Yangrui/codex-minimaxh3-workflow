@@ -1,0 +1,206 @@
+"""Candidate comparison, append-only review decisions and explicit release gate."""
+import argparse
+from collections import defaultdict
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import uuid
+
+from h3edit import check_sources, load, render, sha, validate
+from h3project import dump, require
+
+
+def key(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def checked(folder):
+    folder = Path(folder)
+    report = load(folder/'report.json')
+    for field, path in [('reference','reference.mkv'), ('preview','preview.mp4'),
+                        ('mapping','cuts.json'), ('frames','frames.json')]:
+        require(sha(folder/path) == report[field+'_sha256'], 'Changed '+path+'; re-render first')
+    cuts = load(folder/'cuts.json')
+    validate(cuts)
+    hashes = load(folder/'frames.json')
+    require(report['reference_verified'] and len(hashes) == len(cuts['frames']) == report['frames'],
+            'Incomplete render')
+    return cuts, hashes
+
+
+def fingerprints(cuts, hashes):
+    """Keep unchanged shots approved but invalidate affected boundaries and linked events."""
+    out = {}
+    groups = defaultdict(list)
+    rows = cuts['frames']
+    meta = [cuts[k] for k in ('project_id','width','height','fps')]
+    for i, row in enumerate(rows):
+        groups[row['shot']].append([row, hashes[i]])
+    for sid, group in groups.items():
+        out['shot/'+sid] = key([meta, group])
+    for i in range(1,len(rows)):
+        a,b = (rows[j]['shot'] for j in (i-1,i))
+        if a != b:
+            label = f"cut/{rows[i]['frame']}/{a}-{b}"
+            out[label] = key([meta, out['shot/'+a], out['shot/'+b]])
+    for event, ids in cuts.get('events',{}).items():
+        out['event/'+event] = key([event, [(s,out['shot/'+s]) for s in ids]])
+    return out
+
+
+def inspect(folder, ledger):
+    cuts, hashes = checked(folder)
+    refs = fingerprints(cuts, hashes)
+    states = {k:{} for k in refs}
+    if ledger.exists():
+        for file in sorted(ledger.glob('*.json')):
+            record = load(file)
+            if record['project'] != cuts['project_id']:
+                continue
+            for item, sig in record['targets'].items():
+                if refs.get(item) == sig:
+                    states[item][record['kind']] = record['decision']
+    missing = {item:[k for k in ('technical','visual','selection') if state.get(k) != 'pass']
+               for item,state in states.items()}
+    return cuts, refs, {k:v for k,v in missing.items() if v}
+
+
+def log(ledger, obj):
+    ledger.mkdir(exist_ok=True,parents=True)
+    now = datetime.now(timezone.utc)
+    path = ledger/(now.strftime('%Y%m%dT%H%M%S%f')+'-'+uuid.uuid4().hex+'.json')
+    dump(path,dict(obj, recorded=now.isoformat()))
+    return path
+
+
+def decision(folder, ledger, targets, kind, value, evidence, actor, reason=''):
+    require(kind in ('technical','visual','selection') and value in ('pass','reject','withdraw'),
+            'unknown decision')
+    require(evidence.strip() and actor.strip(), 'Record evidence and responsible reviewer')
+    cuts, refs, missing = inspect(folder,ledger)
+    chosen = list(refs) if targets == ['all'] else targets
+    require(chosen and set(chosen) <= refs.keys(),'unknown review target')
+    if value == 'pass' and kind == 'selection':
+        require(all(not (set(missing.get(k,[])) - {'selection'}) for k in chosen),
+                'Resolve technical and visual review before selection')
+    alerts = []
+    if value == 'pass' and kind == 'technical':
+        proc = subprocess.run(['ffmpeg','-hide_banner','-nostdin','-v','info','-xerror',
+            '-i',str(folder/'reference.mkv'),'-vf',
+            'blackdetect=d=0.08:pix_th=0.08,freezedetect=n=-50dB:d=0.4',
+            '-f','null','-'],capture_output=True,check=True)
+        alerts = [s for s in proc.stderr.decode(errors='replace').splitlines()
+                  if 'black_start:' in s or 'lavfi.freezedetect.' in s]
+        require(not alerts or reason.strip(), f'Review intentional pauses / blackout first: {alerts[:3]}')
+    return log(ledger,dict(project=cuts['project_id'],edit=cuts['edit_id'],kind=kind,actor=actor,
+                           evidence=evidence,decision=value,alerts=alerts,reason=reason,
+                           targets={k:refs[k] for k in chosen}))
+
+
+def release(folder, ledger, root, out):
+    cuts, refs, missing = inspect(folder,ledger)
+    require(not missing, 'Pending, changed or rejected: '+json.dumps(missing,ensure_ascii=False))
+    check_sources(cuts, root)
+    out.mkdir(parents=True,exist_ok=False)
+    for name in ['reference.mkv','preview.mp4','cuts.json','frames.json','report.json']:
+        shutil.copyfile(folder/name,out/name)
+    checked(out)
+    dump(out/'release.json',dict(project=cuts['project_id'],edit=cuts['edit_id'],targets=refs,
+                                 evidence=[(f.name,sha(f)) for f in sorted(ledger.glob('*.json'))]))
+
+
+def restore(folder, ledger, root, out):
+    cuts, hashes = checked(folder)
+    render(cuts,root,out)
+    old, result = checked(out)
+    require(old == cuts and hashes == result,'Restored frame mismatch')
+    return log(ledger,dict(project=cuts['project_id'],edit=cuts['edit_id'],targets={},
+                           kind='restore',decision='restored',frames=len(result),path=out.name))
+
+
+def page(left, right, out):
+    pair = [checked(p) for p in (left,right)]
+    a,b = [c for c,h in pair]
+    for k in ('project_id','width','height','fps','start'):
+        require(a[k]==b[k], 'compare '+k)
+    require(len(a['frames']) == len(b['frames']), 'compare same duration only')
+    out.mkdir(parents=True,exist_ok=False)
+    for i,folder in enumerate((left,right)):
+        shutil.copyfile(folder/'preview.mp4',out/f'{i}.mp4')
+    data = [dict(project=c['project_id'],edit=c['edit_id'],fps=c['fps'],
+                 rows=[[f[k] for k in ('frame','shot','take','source_frame')]+[h[i]]
+                       for i,f in enumerate(c['frames'])]) for c,h in pair]
+    (out/'index.html').write_text(HTML.replace('@@',json.dumps(data,ensure_ascii=False).replace('<',r'\u003c')),
+                                  encoding='utf8')
+
+
+HTML = """<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>逐帧对照</title><style>body{margin:3vw;background:#12232a;color:#e8efee;font:16px system-ui}
+main{display:flex;gap:12px}section{width:50%}video,input[type=range]{width:100%}
+button,select,input{padding:9px;margin:4px;border:0;border-radius:5px}button{background:#80e0c9;cursor:pointer}
+p{color:#cdd}.warn{color:#fc9}@media(max-width:700px){main{display:block}section{width:100%}}</style>
+<h2>新旧镜头对照　/　候选审片</h2><main><section><video muted preload="auto" src="0.mp4"></video><p></p></section>
+<section><video muted preload="auto" src="1.mp4"></video><p></p></section></main>
+<input type="range" id="bar" min="0" value="0"><button id="prev">上一帧</button><button id="play">播放 / 暂停</button>
+<button id="next">下一帧</button><select id="speed"><option value="1">原速</option><option value="0.25">四分之一速</option></select>
+<select id="cut"><option value="-1">全片循环</option></select><span id="delta"></span>
+<p>左右键逐帧。选择切点循环查看前后六帧。浏览器预览有解码误差，精确证据请核对无损片。</p>
+<input id="where" placeholder="部位"><select id="level"><option>阻断</option><option>建议</option></select>
+<input id="issue" placeholder="问题及修改建议"><button id="save">记录本帧</button><button id="download">导出批注</button>
+<pre id="notes"></pre><script>
+const data=@@, v=[...document.querySelectorAll('video')], p=[...document.querySelectorAll('section p')];
+const el=id=>document.getElementById(id), bar=el('bar'), cut=el('cut'),fps=data[0].fps, rows=data[0].rows, n=rows.length, mem=[];
+let i=0,run=false,start=0,end=n,t=0,base=0;bar.max=n-1;
+for(let j=1;j<n;j++)if(data.some(d=>d.rows[j][1]!=d.rows[j-1][1]))cut.add(new Option('切点 F'+rows[j][0],j));
+function show(j){i=Math.max(0,Math.min(n-1,j));bar.value=i;
+v.forEach((item,k)=>{let [f,s,a,b]=data[k].rows[i];if(!run){item.pause();item.currentTime=(i+.25)/fps}
+p[k].textContent=data[k].edit+' · F'+f+' · '+s+' / '+a+' · 底片 '+b});
+el('delta').textContent=rows[i][4]===data[1].rows[i][4]?' 无损画面一致':' 画面有变化'}
+function resume(j){v.forEach(x=>{x.currentTime=(j+.25)/fps;x.playbackRate=+el('speed').value;x.play().catch(()=>{run=false})})}
+function tick(){if(run){let frame=Math.floor(v[0].currentTime*fps);
+if(frame>=end||v[0].ended){resume(start);frame=start}
+if(Math.abs(v[1].currentTime-v[0].currentTime)>1/fps)v[1].currentTime=v[0].currentTime;
+if(frame!==i)show(frame)}requestAnimationFrame(tick)}requestAnimationFrame(tick);
+function step(d){run=false;show(i+d)}
+bar.oninput=()=>{run=false;show(+bar.value)};el('prev').onclick=()=>step(-1);el('next').onclick=()=>step(1);
+el('play').onclick=()=>{run=!run;if(run)resume(i>=start&&i<end?i:start);else show(i)};
+el('speed').onchange=()=>v.forEach(x=>x.playbackRate=+el('speed').value);
+cut.onchange=()=>{run=false;let j=+cut.value;start=j<0?0:Math.max(0,j-6);end=j<0?n:Math.min(n,j+6);show(start)};
+document.onkeydown=e=>{if(e.target===document.body&&e.key.startsWith('Arrow'))step(e.key==='ArrowLeft'?-1:1)};
+el('save').onclick=()=>{step(0);if(!el('issue').value.trim())return;
+mem.push({project:data[1].project,edit:data[1].edit,evidence:data[1].rows[i],part:el('where').value,severity:el('level').value,
+note:el('issue').value,status:'pending'});el('notes').textContent=mem.map(x=>'F'+x.evidence[0]+' '+x.note).join('\\n');el('issue').value=''};
+el('download').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(mem,null,2)]));
+a.download='review-notes.json';a.click()};show(0)</script></html>"""
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action',choices=['page','status','record','release','restore'])
+    parser.add_argument('folder',type=Path)
+    parser.add_argument('--other',type=Path)
+    parser.add_argument('--ledger',type=Path)
+    parser.add_argument('--out',type=Path)
+    parser.add_argument('--root',type=Path)
+    parser.add_argument('--kind')
+    parser.add_argument('--value')
+    parser.add_argument('--targets',nargs='+')
+    parser.add_argument('--actor',default='')
+    parser.add_argument('--evidence',default='')
+    parser.add_argument('--reason',default='')
+    a = parser.parse_args()
+    if a.action=='page':
+        require(a.other and a.out,'--other and --out required')
+        page(a.folder,a.other,a.out)
+    else:
+        require(a.ledger,'--ledger required')
+        if a.action=='status':
+            print(json.dumps(inspect(a.folder,a.ledger)[2],ensure_ascii=False,indent=2))
+        elif a.action=='record':
+            print(decision(a.folder,a.ledger,a.targets,a.kind,a.value,a.evidence,a.actor,a.reason))
+        else:
+            require(a.root and a.out,'--root and --out required')
+            globals()[a.action](a.folder,a.ledger,a.root,a.out)
