@@ -12,6 +12,7 @@ from PIL import Image
 import h3assets as assets
 from h3assets import need, digest, local, load
 import h3plan
+import h3beats
 from h3project import ident, identity
 import studio
 
@@ -219,6 +220,7 @@ def prepare(root, board, specname, confirmation=None):
     source["assets"] = list(catalog.values())
     # Let the original director check all facts. Resolve production inputs later, per shot.
     report = h3plan.analyze(root,source,route_fn=lambda *args:dict(depends_on=[]))
+    unsafe = h3beats.unsafe_pixels(root, source, report["coverage"])
     scenes = {sc["scene_id"]:sc for sc in report["scenes"]}
     deps, ambiguous = dependencies(boards, choices)
     notes = {sid:[issue for issue in report["issues"] if issue["shot_id"]==sid] for sid in boards}
@@ -266,6 +268,7 @@ def prepare(root, board, specname, confirmation=None):
                 pair = ref["asset_id"],ref["version"]
                 if pair in invalid:
                     raise ValueError(f"{pair} {invalid[pair]}")
+            h3beats.guard_bindings(root, opt.get("bindings", []), catalog, unsafe)
             issues = [e["reason"] for e in notes[sid] if e["level"] in ("error","pending")]
             need(not issues,"，".join(issues))
             seen = {k:assets.frame(root,v)["sha256"] for k,v in shot.get("views",{}).items()}

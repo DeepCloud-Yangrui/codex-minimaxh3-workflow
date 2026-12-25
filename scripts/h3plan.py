@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess as sp
 
+import h3beats
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from h3assets import (audit, command, compare_views, digest, frame, inside, local,
@@ -112,7 +113,9 @@ def analyze(root, data, *, route_fn=route):
             shot["edit_frames"] = shot["end"] - shot["start"]
         need(type(shot.get("edit_frames")) is int and shot["edit_frames"] > 0,
              f'{shot["shot_id"]} 缺少正整数成片帧数')
-    report = audit(root, data)
+    preview_shots = [h3beats.three_views(s) for s in shots]
+    report = audit(root, dict(data, shots=preview_shots))
+    report["coverage"] = {}
     report.update(routes={}, timeline=[], director=data.get("director", {}), boards=shots)
     known = set(data.get("initial_facts", []))
     previous = {}
@@ -124,6 +127,7 @@ def analyze(root, data, *, route_fn=route):
             report["issues"].append(dict(shot_id=key, level=level, reason=message,
                                          review=report["shots"][max(0, i-1):i+2]))
 
+        report["coverage"][key] = h3beats.coverage(root, shot, cursor)
         if i == 0:
             for name in ("goal", "obstacle", "turn", "result", "emotion", "focus", "color", "rhythm"):
                 if not report["director"].get(name):
@@ -165,6 +169,8 @@ def analyze(root, data, *, route_fn=route):
         report["timeline"].append(dict(shot_id=key, start=cursor, end=cursor+n,
                                        edit_frames=n, gen_frames=proposed, gen_fps=24))
         cursor += n
+    for key, reason in h3beats.protect_inputs(root, data, report["coverage"]):
+        report["issues"].append(dict(shot_id=key, level="error", reason=reason))
     report["frames"] = cursor
     unresolved = {i["shot_id"] for i in report["issues"] if i["level"] in ("error", "pending")}
     report["batches"], blocked = batches({k:v for k,v in report["routes"].items() if k not in unresolved})
@@ -185,22 +191,25 @@ def font(size):
     return ImageFont.load_default()
 
 
-def stills(root, shot, size):
-    """Divide an exact frame budget between selected poses, without motion interpolation."""
-    views = shot.get("views", {})
-    sequence = [k for k in ("start", "peak", "end") if views.get(k)] or [None]
-    n = shot["edit_frames"]
-    for i, name in enumerate(sequence):
-        count = (i+1)*n//len(sequence) - i*n//len(sequence)
-        if count == 0:
-            continue
+def stills(root, shot, size, *, annotated=False):
+    """Hold each pose exactly as planned. Never burn annotations into the clean version."""
+    for pose in h3beats.sequence(shot):
+        name = pose["phase"]
         canvas = Image.new("RGB", size, "#192733")
-        if name:
-            f = frame(root, views[name])
+        ref = pose.get("image")
+        marked = pose.get("source_kind") == "marked" or (
+            h3beats.review_only(ref if isinstance(ref, dict) else {"path": ref or ""})
+            and pose.get("source_kind") != "sketch")
+        if ref and (annotated or not marked):
+            f = frame(root, ref)
             with Image.open(local(root, f["path"])) as img:
                 src = ImageOps.contain(ImageOps.exif_transpose(img).convert("RGB"), size)
                 canvas.paste(src, ((size[0]-src.width)//2, (size[1]-src.height)//2))
-        yield name or "missing", count, canvas
+        if shot.get("performance"):
+            name = pose.get("label") or h3beats.LABELS[name]
+            if not ref:
+                name += " · 缺素材占位"
+        yield name, pose["frames"], canvas
 
 
 def video(root, report, path, annotated):
@@ -214,13 +223,13 @@ def video(root, report, path, annotated):
     with sp.Popen(cmd, stdin=sp.PIPE) as proc:
         try:
             for shot in report["boards"]:
-                for name, count, im in stills(root, shot, (w, h)):
+                for name, count, im in stills(root, shot, (w, h), annotated=annotated):
                     if annotated:
                         draw = ImageDraw.Draw(im)
                         draw.rectangle((0,h-3*size,w,h), fill="#0e2231")
                         head = f'{shot["shot_id"]}  {name}  F{cursor}–{cursor+count-1}  {shot.get("scale", "")}'
                         draw.text((8,h-3*size), head, fill="#9ceada", font=face)
-                        label = shot.get("purpose", "")
+                        label = (shot.get("purpose") or "") + "　视线 " + (shot.get("gaze") or "待补")
                         if draw.textlength(label, font=face) > w-16:
                             while label and draw.textlength(label+"…", font=face) > w-16:
                                 label = label[:-1]
@@ -251,8 +260,9 @@ def preview(root, manifest, out):
         need(type(n) is int and low <= n <= high and (name == "fps" or n%2 == 0), f"{name} 无效")
         report[name] = n
     out.mkdir(parents=True, exist_ok=False)
-    report["views"] = compare_views(root, data["shots"], out)
-    intro = ['<p><a href="plan.json">分镜与来源</a>　<a href="schedule.json">试拍与依赖顺序</a></p>']
+    report["views"] = compare_views(root, [h3beats.three_views(s) for s in data["shots"]], out)
+    write(out/"coverage.json", report["coverage"])
+    intro = ['<p><a href="coverage.json">动作覆盖与选择</a>　<a href="plan.json">分镜与来源</a>　<a href="schedule.json">试拍与依赖顺序</a></p>']
     for label, key in zip(("目标","阻力","转折","结果","情绪","视觉","色彩","节奏"),
                           ("goal","obstacle","turn","result","emotion","focus","color","rhythm")):
         intro.append(f'<p><b>{label}</b>　{escape(str(report["director"].get(key,"待补")))}</p>')
@@ -263,10 +273,11 @@ def preview(root, manifest, out):
         (out/name).write_text(diagram(scene), encoding="utf-8")
         intro.append(f'<img width="720" src="{name}" alt="场景俯视图">')
     report["videos"] = {}
-    for kind, label in [("notes", "注释预演"), ("clean", "干净预演")]:
+    for kind, label in [("clean", "干净预演"), ("notes", "注释预演")]:
         movie = f"preview-{kind}.mp4"
         report["videos"][kind] = video(root, report, out/movie, kind=="notes")
         intro.append(f'<h2>{label}</h2><video src="{movie}" controls preload="metadata" width="800"></video>')
+    intro.append(h3beats.summary(report["coverage"]))
     intro.append("<h2>优先试拍</h2>")
     for pilot in report["pilot"]:
         intro.append(f'<p>{escape(pilot["shot_id"])}　{escape(pilot["reason"])}</p>')
