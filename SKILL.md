@@ -7,6 +7,13 @@ description: 用 Qwen-Image 2.1 与 MiniMax H3 完成分镜预演、连续镜头
 
 V2 由 Codex 读剧本、写分镜、看实际画面、提出返工建议并执行脚本。保留已有选版，用户决定是否采用新候选。默认制作静音画面。升级、退回、测试和证据范围见[版本记录](references/versions.md)。
 
+## V2.3.0 从动作预演到试制复核
+
+1. 新人先按[快速上手](references/quickstart.md)跑通离线样例。正式试制先[冻结片单与范围](references/study.md)，记下每镜动作、可见区域、时长、前后依赖和通过标准。开始拍摄前明确谁做决定、可以调用什么、用多少。
+2. 在[动作表](references/action.md)里写清动作从哪开始、最后应该看到什么。对照[连续状态](references/state.md)记录跨镜的握法、接触点、遮挡和重现。用[镜头设计](references/camera.md)和[剪辑余量](references/handles.md)检查终点是否还在画内。必要时先做[二维动作预演](references/animatic.md)和[透视空间预演](references/space.md)，再核准[真实引导输入](references/guide-link.md)。
+3. 原片取回后按[逐段复核](references/action-review.md)分别判断接缝和动作。没看见的支撑点保留待核。改剪从[重剪影响](references/recut.md)追查受影响的声音、时点和复核项。保留原片与原有审批，不代替用户签收。
+4. 用[分组试制与发布核对](references/pilot230.md)查首轮、可用、待判和冻结余额。工作机在原受管请求内限时等卡，已开始的任务不自动重试。中断先查原批次。触发停拍就保留旧成绩、失败原因和额度，不能换号重发。
+
 ## V2.2.1 先登记拍摄计划，再按组执行
 
 - 新的受管项目先按[计划和账本](references/runplan.md)登记主拍、目标帧数、前置组和上限。将登记返回的版本和摘要带到每个任务。旧账本先迁移副本，核查未匹配项。未登记的历史项目没有分组放行证明。
