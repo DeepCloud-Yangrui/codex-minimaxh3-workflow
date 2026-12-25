@@ -108,7 +108,7 @@ def make_job(root, shot, spec, opt, context, catalog, dep_info):
                         shot_id=sid, take_id=opt["take_id"], attempt_id=opt["attempt_id"],
                         **{k:opt[k] for k in ("purpose","retry_of") if k in opt}))
     allowed = GENERATION | {"take_id","attempt_id","purpose","retry_of","video_prompt",
-                            "bindings","source_in","map","depends_on","continue_from","constraints","reason"}
+                            "guide_link","bindings","source_in","map","depends_on","continue_from","constraints","reason"}
     need(set(opt) <= allowed, f"{sid} 未知字段 {sorted(set(opt)-allowed)}，请核对")
     beats = shot["action_beats"]
     text = [shot[k] for k in ("purpose","scale","camera","gaze","motion","margin")]
@@ -123,6 +123,9 @@ def make_job(root, shot, spec, opt, context, catalog, dep_info):
         job["_runplan"]=spec["runplan"]
     if "reason" in opt:
         job["reason"]=opt["reason"]
+    if "guide_link" in opt:
+        from h3guidelink import pin
+        job["_guide_link"]=pin(local(root,opt["guide_link"]))
     bindings = opt.get("bindings", [])
     for ref in shot.get("refs", []):
         if ref.get("audit_only") is True:

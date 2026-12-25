@@ -49,6 +49,8 @@ def compile_refs(j, parent):
         counts[kind]+=1
         insist(counts[kind] <= (9 if kind=='image' else 3), 'Reference limit')
         if kind=='image':
+            from h3beats import reject_preview
+            reject_preview(path)
             insist(path.suffix.lower() in ('.png','.jpg','.jpeg','.webp'),'Unsupported image')
             with Image.open(path) as im:
                 im.verify()

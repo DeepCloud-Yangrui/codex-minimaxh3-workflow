@@ -120,6 +120,9 @@ def inspect(shot, row):
 
 def dispatch(source, stage, has_quota):
     """Called after recheck and before reservation. Never sends a local review card."""
+    if "_guide_link" in source:
+        from h3guidelink import check_job
+        check_job(source)
     if "_runplan" in source:
         binding=source["_runplan"]
         need(has_quota and isinstance(binding,dict) and "identity" in source and

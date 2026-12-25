@@ -80,6 +80,9 @@ def normalize(src, document=None):
     require(j['width']%16==j['height']%16==0 and (j['frames']-5)%17==0,'dimensions / 17k+5 frames')
     require(j['video_steps'] in (8,20),'video_steps')
     require(isinstance(j.get('video_prompt'),str) and j['video_prompt'].strip(),'video_prompt')
+    if "_guide_link" in j:
+        from h3guidelink import check_job
+        check_job(j,src.parent)
     if mode=='ref2va':
         from h3refs import compile_refs
         return compile_refs(j,src.parent)
@@ -187,6 +190,9 @@ def launch(args, before_dispatch=None):
         staged = Path(work)/'ready'
         staged.mkdir()
         tag = package(staged,names,identities,sources,jobs,args,before_dispatch is not None,known)
+        from h3guidelink import check_packed
+        for source,(_,assets) in zip(sources,jobs):
+            check_packed(source,assets)
         if type(before_dispatch) is LedgerCharge:
             state=before_dispatch(jobs,identities,args.stage,out,staged)
         elif before_dispatch is not None:
@@ -194,6 +200,8 @@ def launch(args, before_dispatch=None):
         staged.rename(out)
     if type(before_dispatch) is LedgerCharge:
         from h3attempt import mark_sent
+        for source,(_,assets) in zip(sources,jobs):
+            check_packed(source,assets)
         mark_sent(before_dispatch.ledger,state['reservation_id'])
     dest = BASE+'/'+tag
     print(tag,flush=True)

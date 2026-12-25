@@ -405,5 +405,21 @@ def command(verb, func):
     return 2 if "error" in levels else 3 if "pending" in levels else 0
 
 
+def look_changes(entry):
+    """Keep appearance differences separate from a justified reverse angle."""
+    result=[]
+    for key,expected in entry.get("expected",{}).items():
+        actual=entry.get("observed",{}).get(key)
+        if expected==actual:
+            continue
+        if key=="screen" and {expected,actual}=={"left","right"} and entry.get("reverse_angle"):
+            continue
+        decision=entry.get("exceptions",{}).get(key,{})
+        if decision.get("actor") and decision.get("reason") and decision.get("from")==expected and decision.get("to")==actual:
+            continue
+        result.append(dict(role=entry["role"],field=key,expected=expected,observed=actual))
+    return result
+
+
 if __name__ == "__main__":
     raise SystemExit(command("check", check))

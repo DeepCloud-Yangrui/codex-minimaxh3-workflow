@@ -262,6 +262,23 @@ def perspective(scene, lens, transforms):
     return project_scene(scene, lens, transforms)
 
 
+def source_anchors(frame_map, local_indices, frames):
+    """Map through the actual cut, never deduplicate or move collided poses."""
+    if len(local_indices)>16:
+        raise ValueError("Too many guides")
+    out=[]
+    for local in local_indices:
+        if type(local) is not int or not 0<=local<len(frame_map):
+            raise ValueError("局部帧号越界")
+        original=frame_map[local]
+        if type(original) is not int or not 0<original<frames-1:
+            raise ValueError("引导点必须位于底片内部")
+        if out and original<=out[-1]:
+            raise ValueError("原帧撞帧或倒序，重新选帧")
+        out.append(original)
+    return out
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="action", required=True)
