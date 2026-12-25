@@ -41,6 +41,12 @@ def audit(shot, option):
     def issue(level, where, why, observed=""):
         issues.append(dict(level=level, field=where, reason=why, observed=observed))
 
+    if "action" in shot:
+        from h3action import compile_actions
+        try:
+            preview["action"]=compile_actions(shot,shot["action"])
+        except ValueError as err:
+            issue("error","action",str(err))
     if not isinstance(card, dict):
         issue("pending", "intent", "缺意图表，请补录，不能自动签收")
         return preview

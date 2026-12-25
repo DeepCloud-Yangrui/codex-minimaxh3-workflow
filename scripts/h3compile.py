@@ -278,6 +278,10 @@ def prepare(root, board, specname, confirmation=None):
             seen = {k:assets.frame(root,v)["sha256"] for k,v in shot.get("views",{}).items()}
             if "edit_frames" not in shot:
                 shot["edit_frames"] = shot["end"]-shot["start"]
+            if "action" in shot:
+                from h3action import compile_actions
+                row["action"]=compile_actions(shot,shot["action"])
+                row["action_windows"]=h3beats.action_windows(row["action"])
             row["timing"] = timing(shot,opt,fps,[e for e in events if e["shot_id"]==sid])
             context = dict(scene=scenes[shot["scene_id"]],director=report["director"],
                            assets=entries,width=source.get("width",896),height=source.get("height",384))

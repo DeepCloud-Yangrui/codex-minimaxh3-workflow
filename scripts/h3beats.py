@@ -22,6 +22,12 @@ LABELS = dict(start="起始", peak="变化", end="结束", prepare="准备", con
 SOURCES = {"image", "sketch", "marked", "pose", "placeholder"}
 
 
+def action_windows(action):
+    """Parallel windows in final edit coordinates, never inferred from held poses."""
+    return [{k:p[k] for k in ("id","start","end","min_frames","regions")}
+            for p in action["phases"] if p["visibility"]=="must_show"]
+
+
 def sequence(shot):
     """Return intervals in edit frames. Do not invent an intermediate pose."""
     n = shot["edit_frames"]

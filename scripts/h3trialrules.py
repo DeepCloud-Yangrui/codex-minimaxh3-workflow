@@ -61,6 +61,11 @@ def check(t, item, note, cut):
     if not isinstance(points,dict) or any(type(points.get(e)) is not int or points[e] not in selected
                                            for e in t["events"]):
         return "pending", "required action not visible in cut"
+    if "action" in t:
+        from h3action import trial
+        status,message=trial(t["action"], note, t["frames"])
+        if status!="pass":
+            return status,message
     return "pass", note["reason"]
 
 
