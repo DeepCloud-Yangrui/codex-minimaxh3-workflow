@@ -110,3 +110,19 @@ current.json 是本项目本场次的完整执行清单。registry.json 放在�
 按镜号、候选和原件摘要找到执行，再检查帧率与逐帧边界。执行引用写为 `项目/场次/镜号/候选/尝试/批次`。同一结果来自多次执行时，在 archive 的 bindings 对象中以媒体相对路径为键，明确指定执行引用。撤销复用时把引用加入 revoked 列表并更新本地登记表。已绑定版本渲染、审片导出和正式交付均会重新核对该表及媒体，变化时停止，重新核查和审批。lineage.json 的 affected 按左闭右开区间列出涉及的画面与两侧接缝，未解决则不生成绑定剪辑。lineage.csv 列出每一个输出帧，重复显示同一帧不增加费用。
 
 新增用量分列所有新底片长度 generated、入剪新底片的总长度 entered 和去重后选用的新源帧 selected。相同源帧变速或重复后可有多个成片帧。旧底片保留原执行时间，复用的新增扣额为零。跨帧率总时长按每条底片自己的帧率折算，不能把不同帧率直接相加当成秒数。
+
+## V2.2.1　按实际执行对账
+
+在 scripts 下运行。先为旧版每个场次各生成一份 costs.json，需要对比时用 --prior 指向同项目旧场次。新场次传入齐全的任务和同一次剪辑的 lineage.json、逐条复核表。独立场次不借旧片时，archive 使用 `{"catalogs":[]}`。素材、登记表、工时和输出仅保存在项目侧。
+
+```powershell
+python -B h3cost.py current.json --ledger quota.sqlite --sources mapped/lineage.json --prior old/costs.json --reviews reviews.json --labor hours.sqlite --out comparison
+python -B h3stats.py pilot/tasks.json rest/tasks.json --cuts cuts.json --archive archive.json --root media --ledger quota.sqlite --out audit
+```
+
+第一条读单份汇总任务，第二条可按顺序读取多批记录并在 audit/cost 下另存账本复算。可省略 --sources、--prior、--reviews 或 --labor，未提供的证据保持缺失。报告中逐镜、批次、出图与视频分别汇总。出图任务可以出多张图，占卡按任务记一次。按项目、场次、镜号、候选、尝试和批次对照回执，重复下载不加次数。失败与重试均记，已扣但缺回执的任务保留在分母和 unresolved。元数据冲突先回查原证据，不改旧账。
+
+- costs.json 保存逐次明细。timing 下 known_sum 只加已知记录，缺项见 missing.json。gpu_seconds 表示任务占用卡的时段合计，包含准备与收尾，不能解释为计算核心使用率。elapsed_seconds 是首末跨度。排队、下载与主动工时分别取证，多任务并发时不可简单相加估算等待。
+- costs.csv 的差额只比较本轮实际涉及的相同镜号，旧轮缺同镜则合计差额留空。balance.json 用于核对扣额、返工与重复下载。
+- usage.json 分列按全部新底片和入剪新底片计算的内部试剪取用率。确认项仅在剪辑、交付长度和帧率相符、来源已核、选段和交付已批准时列出。明确登记 edit_id、delivery_frames、delivery_fps、delivery_confirmed 和实际 review，不得自动代填。未通过的原因见 withheld。
+- labor.json 保存计时修订记录。原有环节增加试拍和修订。可用 `pause 1`、`resume 1` 暂停和恢复同一段，用 `cancel 1 --reason "误启动"` 撤销一段。暂停或未关闭列为待核，撤销记录仍保留。时间统一为 Unix 秒。相同操作人不能有重叠活动区间，时钟回退必须先核实。人工分钟是实际记录的已知和，不能外推到全片。

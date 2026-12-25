@@ -363,6 +363,12 @@ def summarize(records, cuts=None, labor=None, *, archive=None, root=None):
     return result
 
 
+def cost_report(records, ledger, lineage=None, labor=None, **kwargs):
+    """Include debited attempts with missing receipts as well as successful downloads."""
+    from h3cost import reconcile_costs
+    return reconcile_costs(records, ledger, lineage, labor, **kwargs)
+
+
 def portable(report):
     notes = ["# 可复用的拍摄前检查", ""]
     for k in CHECKS:
@@ -461,6 +467,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("records", type=Path, nargs="*", help="tasks.json files, earliest attempt first")
     parser.add_argument("--cuts", type=Path)
+    parser.add_argument("--ledger", type=Path, help="Reconcile costs against this quota SQLite file")
+    parser.add_argument("--prior", type=Path, help="Previous costs.json for a matched-shot comparison")
+    parser.add_argument("--reviews", type=Path, help="Attempt reviews for trial usage")
     parser.add_argument("--archive", type=Path, help="Explicitly admitted prior catalogs")
     parser.add_argument("--root", type=Path, help="Verify source files beneath the edit root")
     parser.add_argument("--labor", type=Path, help="Optional h3labor SQLite log with identified tasks")
@@ -473,12 +482,21 @@ def main():
     require(not args.root or args.archive, "Use --root with --archive")
     report = summarize(records, cuts, args.labor, archive=read(args.archive) if args.archive else None,
                        root=args.root)
+    require(args.ledger or not (args.prior or args.reviews), "Cost options need --ledger")
+    costs = None
+    if args.ledger:
+        costs = cost_report(records, args.ledger, report.get('lineage'), args.labor,
+                            prior=read(args.prior) if args.prior else None,
+                            reviews=read(args.reviews) if args.reviews else None)
     outputs = {"report.md": page(report), "checks.md": portable(report),
                "report.json": json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)}
     args.out.mkdir(parents=True, exist_ok=False)
     for name, content in outputs.items():
         with (args.out/name).open("x", encoding="utf-8") as f:
             f.write(content)
+    if costs:
+        from h3cost import write_report
+        write_report(costs, args.out/"cost")
     print(args.out/"report.md")
 
 

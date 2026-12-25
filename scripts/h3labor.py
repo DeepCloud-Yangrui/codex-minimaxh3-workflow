@@ -11,7 +11,7 @@ from h3ids import execution, unique
 from studio import read, require
 
 
-PHASES = ('筛图','修图','审片','剪辑','返工')
+PHASES = ('筛图','修图','审片','剪辑','返工','试拍','修订')
 
 
 def history(db):
@@ -19,33 +19,53 @@ def history(db):
 
 
 def replay(rows):
-    sessions, open_by_actor = {}, {}
+    sessions, open_by_actor, clocks = {}, {}, {}
     for row in rows:
-        who, step = row['actor'], row['action']
-        require(isinstance(who,str) and who.strip() and math.isfinite(row['stamp']), 'Missing actor/time')
+        who, step, now = row['actor'], row['action'], row['stamp']
+        require(isinstance(who,str) and who.strip() and math.isfinite(now), 'Missing actor/time')
+        require(now >= clocks.get(who, now), 'Clock moved backwards or overlapping actor time')
+        clocks[who] = now
         if step=='start':
             require(who not in open_by_actor, 'Stop the running timer first')
             require(row['phase'] in PHASES and row['id'] not in sessions, 'Invalid session')
             open_by_actor[who] = row['id']
-            sessions[row['id']] = dict(actor=who,task=row['task'],phase=row['phase'],start=row['stamp'],
-                                       stop=None,minutes=None,corrections=[])
-        else:
-            session = sessions.get(row['session'])
-            require(session and session['actor']==who, 'Check operator and start ID')
-            if step=='stop':
-                require(open_by_actor.get(who)==row['session'] and row['stamp']>=session['start'],
-                        'Not running or clock moved backwards')
-                del open_by_actor[who]
-                session.update(stop=row['stamp'],minutes=(row['stamp']-session['start'])/60)
-            else:
+            sessions[row['id']] = dict(actor=who, task=row['task'], phase=row['phase'], start=now,
+                                       active=now, intervals=[], cancelled=None,
+                                       stop=None, minutes=None, corrections=[])
+            continue
+        sid = row['session']
+        item = sessions.get(sid)
+        require(item and item['actor']==who and not item['cancelled'], 'Check operator and start ID')
+        if step in ('cancel', 'correct'):
+            reason = row['reason']
+            require(isinstance(reason,str) and reason.strip(), 'Need a reason')
+            if step == 'correct':
                 value = row['minutes']
-                require(step=='correct' and session['stop'] is not None and
-                        type(value) in (int,float) and math.isfinite(value) and value>=0 and
-                        isinstance(row['reason'],str) and row['reason'].strip(),
-                        'Correct a closed session with total minutes and a reason')
-                session['corrections'].append(dict(before=session['minutes'],after=value,
-                                                   stamp=row['stamp'],reason=row['reason']))
-                session['minutes'] = value
+                require(item['stop'] is not None and type(value) in (int,float)
+                        and math.isfinite(value) and value>=0, 'Correct a closed session only')
+                item['corrections'].append(dict(before=item['minutes'], after=value, stamp=now, reason=reason))
+                item['minutes'] = value
+            else:
+                item['cancelled'] = dict(stamp=now, reason=reason)
+                if open_by_actor.get(who) == sid:
+                    del open_by_actor[who]
+            continue
+        if step == 'resume':
+            require(item['active'] is None and item['stop'] is None and who not in open_by_actor,
+                    'Resume only a paused session after stopping other active work')
+            item['active'] = now
+            open_by_actor[who] = sid
+            continue
+        require(step in ('pause', 'stop') and item['stop'] is None, 'Invalid action for closed session')
+        if item['active'] is not None:
+            require(open_by_actor.get(who) == sid, 'Not running')
+            item['intervals'].append([item['active'], now])
+            item['active'] = None
+            del open_by_actor[who]
+        else:
+            require(step == 'stop', 'Already paused')
+        if step=='stop':
+            item.update(stop=now, minutes=sum(b-a for a,b in item['intervals'])/60)
     return sessions
 
 
@@ -54,7 +74,7 @@ def key(row):
 
 
 def record(path, actor, action, task=None, phase=None, session=None, minutes=None, reason=None, clock=time.time):
-    require(action in ('start','stop','correct'),'Unexpected action')
+    require(action in ('start','stop','pause','resume','correct','cancel'),'Unexpected action')
     require(action=='start' or path.is_file(),'Missing timer file')
     with closing(sqlite3.connect(path,timeout=30)) as db, db:
         db.row_factory=sqlite3.Row
@@ -74,8 +94,11 @@ def attach(records, path):
         db.row_factory=sqlite3.Row
         sessions = replay(history(db))
     work = {key(row):dict(row) for row in unique(records['tasks'])}
-    by_shot, running = {}, []
+    by_shot, running, cancelled = {}, [], []
     for sid,item in sessions.items():
+        if item['cancelled']:
+            cancelled.append(sid)
+            continue
         task = work.get(item['task'])
         require(task is not None and not task.get('reused'),'Timer references another or missing task')
         require(task.get('manual_minutes') is None,'Task already has a manual total')
@@ -89,7 +112,7 @@ def attach(records, path):
     for task in work.values():
         if task.get('manual_phases'):
             task['manual_minutes'] = sum(task['manual_phases'].values())
-    report = dict(sessions=sessions,by_shot=by_shot,running=running)
+    report = dict(sessions=sessions,by_shot=by_shot,running=running,cancelled=cancelled)
     return dict(records,tasks=[work[key(r)] for r in records['tasks']]),report
 
 
@@ -102,7 +125,11 @@ def main():
     start.add_argument('tasks',type=Path)
     start.add_argument('prefix')
     start.add_argument('phase',choices=PHASES)
-    cmd.add_parser('stop').add_argument('session',type=int)
+    for name in ('pause','resume','stop'):
+        cmd.add_parser(name).add_argument('session',type=int)
+    cancel=cmd.add_parser('cancel')
+    cancel.add_argument('session',type=int)
+    cancel.add_argument('--reason',required=True)
     fix=cmd.add_parser('correct')
     fix.add_argument('session',type=int)
     fix.add_argument('minutes',type=float)

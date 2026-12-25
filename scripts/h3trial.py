@@ -109,6 +109,23 @@ def evaluate(plan, records, notes, first, cut=None):
                 formal_approval=False)
 
 
+def cost_inventory(ledger):
+    """Index debits independently from downloads. Keep missing attempts in the denominator."""
+    plan, rows = inventory(Path(ledger)) if isinstance(ledger, (str, Path)) else ledger
+    debits = {}
+    for item in rows:
+        key = item['key']
+        require(key not in debits and key.split('/')[0] == item['shot'] and
+                item['shot'] in plan['shots'], 'Wrong or duplicate debit '+key)
+        require(type(item['video']) is int and item['video'] in (0,1) and
+                type(item['images']) is int and item['images'] >= 0 and
+                item['video'] + item['images'] > 0, 'Bad debit quantity '+key)
+        debits[key] = item
+    for field in ('video','images'):
+        require(sum(x[field] for x in debits.values()) <= plan[field], 'Over budget '+field)
+    return plan, debits
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("ledger",type=Path)
