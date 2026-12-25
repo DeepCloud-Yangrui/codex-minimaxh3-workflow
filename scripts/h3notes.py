@@ -83,6 +83,12 @@ def evidence(cuts, hashes, frame):
     return [frame, row['shot'], row['take'], row['source_frame'], hashes[i]]
 
 
+def reopen_states(report,replaced):
+    """Return a review scope only. Reopening an actual receipt remains explicit."""
+    from h3state import impact
+    return impact(report,replaced)
+
+
 def sound_draft(cuts, hashes, projection, event_id, track):
     """An empty review draft, never a receipt or an automatic decision."""
     from h3events import verified_frame

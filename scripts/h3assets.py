@@ -193,6 +193,16 @@ def _advance(previous, event):
     return state
 
 
+def state_observations(root,spec):
+    """Load optional evidence thumbnails without admitting an unverified file."""
+    entries=rows(root,spec)
+    for entry in entries:
+        if entry.get("thumbnail"):
+            path=local(root,entry["thumbnail"])
+            need(digest(path)==entry.get("thumbnail_sha256"),"State thumbnail changed")
+    return entries
+
+
 def audit(root, data):
     shots = data["shots"]
     keys = [s["shot_id"] for s in shots]

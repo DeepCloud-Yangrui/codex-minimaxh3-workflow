@@ -137,6 +137,11 @@ def summarize(trace, shots):
     return dict(periods=periods, joins=joins)
 
 
+def scene_trace(scene,cuts,observations):
+    from h3state import trace_states
+    return trace_states(scene,cuts,observations)
+
+
 def changes(rows, confirmed):
     """A re-review next to a changed shot does not invalidate its neighbour's own evidence."""
     keys = list(rows)

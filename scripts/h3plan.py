@@ -171,6 +171,17 @@ def analyze(root, data, *, route_fn=route):
         cursor += n
     for key, reason in h3beats.protect_inputs(root, data, report["coverage"]):
         report["issues"].append(dict(shot_id=key, level="error", reason=reason))
+    if "state_tracking" in data:
+        from h3assets import state_observations
+        from h3continuity import scene_trace
+        spec=data["state_tracking"]
+        evidence=state_observations(root,spec["observations"])
+        track=scene_trace(spec["scene"],spec["cuts"],evidence)
+        need([(s["shot_id"],s["start"],s["end"]) for s in track["cuts"]]==
+             [(s["shot_id"],s["start"],s["end"]) for s in report["timeline"]],
+             "Scene state shot order or frame range changed")
+        report["state_tracking"]=track
+        report["issues"].extend(track["issues"])
     report["frames"] = cursor
     unresolved = {i["shot_id"] for i in report["issues"] if i["level"] in ("error", "pending")}
     report["batches"], blocked = batches({k:v for k,v in report["routes"].items() if k not in unresolved})
