@@ -39,6 +39,6 @@ python -B scripts/h3trial.py quota.sqlite reviews.json --first S003 S010 --out t
 
 登记项目在原命令上增加 --cut 文件。revision 是剪辑版本，frames 按“镜号/拍法/尝试”列出每个实际选用的源帧号，从零开始。复核记录按同一个键给出 sha256、actor、reason、revision、左闭右开 range、decision、quality、continuity 和 events（事件名对应源帧号）。撤回时保留旧记录，新增复核版本并标记 revoked。原始判定按当时版本封存，新决定另列。
 
-主拍第一次已发视频决定首轮。补拍能修复当前可用状态，不改首轮。首图、对照和未发的预留均不算。预定插镜的 targets 及复核记录要提供相同 archive（旧底片 sha256 和实际使用 frames 数）。变速需预登记逐帧 retime。最终导出还要用来源表逐帧复核，不靠描述确认旧底片。未登记历史工程保留原时长口径，无法证明新条件时不能作为受管放行依据。
+主拍第一次已发视频决定首轮。补拍能修复当前可用状态，不改首轮。首图、对照和未发的预留均不算。预定插镜的 targets 及复核记录要提供相同 archive（旧底片本机绝对路径 source、sha256、实际使用的 frames 数与逐帧索引 indices，从 0 开始且严格递增）。变速需预登记逐帧 retime。最终导出还要用来源表逐帧复核，不靠描述确认旧底片。未登记历史工程保留原时长口径，无法证明新条件时不能作为受管放行依据。
 
 h3stats.trial_summary 与 h3trial.evaluate 共享判定。试剪结果不代替内容批准。是否可进入后组由登记计划及实际放行记录决定。

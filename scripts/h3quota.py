@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import sqlite3
+import zipfile
 from contextlib import closing
 from datetime import datetime, timezone
 
@@ -44,15 +45,61 @@ def reserve(path, jobs, stage, out):
     return reserve_prepared(path,prepared,identities,stage,out)
 
 
+def _debit(job, stage, who):
+    """Validate the invariant used by worker.render and count actual prompt slots."""
+    slots={'first_frame':(True,False), 'first_last_frame':(True,True),
+           'existing_first_generate_last_frame':(False,True),
+           'existing_first_frame':(False,False), 'existing_first_last_frame':(False,False),
+           'ref2va':(False,False)}
+    active=(bool(job.get('image_prompt')),bool(job.get('last_image_prompt')))
+    require(stage in ('frames','all') and slots.get(job.get('mode'))==active,
+            'Unexpected packed charge mode or prompt slots')
+    require(stage=='all' or any(active),'No requested image in this job')
+    return identity(who),int(stage=='all'),sum(active)
+
+
+def _packed_rows(staged,tag,rows,packed):
+    """The archive, receipt, local metadata and proposed debit must agree exactly."""
+    import h3attempt
+    from studio import read
+    from h3project import digest
+    path=staged/'request.zip'
+    archive=digest(path)
+    receipt=read(staged/'receipt.json')
+    local=read(staged/'local-inputs.json')
+    verified=[]
+    sources=[]
+    with zipfile.ZipFile(path) as z:
+        require(len(z.namelist())==len(set(z.namelist())) and 'batch.json' in z.namelist(),
+                'Duplicate ZIP path or missing packed batch')
+        batch=json.loads(z.read('batch.json'))
+        require(receipt.get('budgeted') is True and receipt.get('tag')==tag==batch.get('batch_id')
+                and all(receipt.get(k)==v for k,v in batch.items()),'Wrong packed batch receipt')
+        names=batch['names']
+        ids=batch['identities']
+        require(len(names)==len(rows)==len(set(names)) and set(names)==set(local)==set(ids),
+                'Wrong packed batch members')
+        for name,(who,video,images) in zip(names,rows):
+            job=json.loads(z.read(name+'/job.json'))
+            src=local[name]['job']
+            require(job.get('prefix')==name and job['mode']==src.get('mode','first_frame')
+                    and identity(src['identity'])==ids[name],'Wrong packed job identity or mode')
+            expected=_debit(job,batch['stage'],ids[name])
+            require(type(video) is int and type(images) is int and
+                    expected==(identity(who),video,images),'Wrong packed charge or task identity')
+            sources.append(src)
+            verified.append(expected)
+    require(h3attempt.recipes(path,ids,batch['stage'])==packed and digest(path)==archive,
+            'Wrong packed recipe')
+    return verified,sources,archive
+
+
 def reserve_prepared(path, jobs, identities, stage, out, packed=None, tag=None, staged=None):
     require(jobs and stage in ('frames','all') and not out.exists(), 'Choose a new output folder')
     require(identities,'Add a project identity to every budgeted job')
     rows=[]
     for j,_ in jobs:
-        ids=identities[j['prefix']]
-        images={'first_frame':1,'first_last_frame':2,'existing_first_generate_last_frame':1}.get(j['mode'],0)
-        require(stage=='all' or images>0,'No requested image in this job')
-        rows.append((ids, int(stage=='all'),images))
+        rows.append(_debit(j,stage,identities[j['prefix']]))
     return reserve_batch(path,rows,out,packed,tag,staged)
 
 
@@ -94,19 +141,10 @@ def reserve_batch(path, rows, out, packed=None, tag=None, staged=None):
         from h3runplan import writable
         registered=writable(db)
         import h3gate
-        from h3project import digest
-        from studio import read
         sources=None
         archive=None
         if staged:
-            staged=Path(staged)
-            receipt=read(staged/'receipt.json')
-            require(receipt['tag']==tag and len(rows)==len(receipt['names']),'Wrong packed batch')
-            sources=read(staged/'local-inputs.json')
-            sources=[sources[name]['job'] for name in receipt['names']]
-            archive=digest(staged/'request.zip')
-            require(h3attempt.recipes(staged/'request.zip',receipt['identities'],receipt['stage'])==packed,
-                    'Wrong packed recipe')
+            rows,sources,archive=_packed_rows(Path(staged),tag,rows,packed)
         approval=h3gate.preflight(db,registered,path,rows,sources)
         plan=summary(db)['plan']
         for who,v,n in rows:

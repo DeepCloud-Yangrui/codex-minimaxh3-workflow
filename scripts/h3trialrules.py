@@ -1,5 +1,27 @@
 """Trial facts shared by cost reporting and the dispatch gate. No content approval."""
+from pathlib import Path
+import re
+from subprocess import CalledProcessError
+
 from studio import require
+
+
+def archive_verified(archive):
+    from h3edit import probe, sha
+    index = archive.get("indices")
+    source = archive.get("source")
+    digest = archive.get("sha256")
+    if not (isinstance(source,str) and Path(source).is_absolute()
+            and isinstance(digest,str) and re.fullmatch("[0-9a-f]{64}",digest)
+            and isinstance(index,list) and len(index)==archive["frames"]
+            and all(type(i) is int and i>=0 for i in index)
+            and index==sorted(set(index))):
+        return False
+    try:
+        path = Path(source)
+        return path.is_file() and sha(path)==digest and index[-1]<probe(path)[3]
+    except (OSError,ValueError,CalledProcessError,KeyError):
+        return False
 
 
 def check(t, item, note, cut):
@@ -25,7 +47,7 @@ def check(t, item, note, cut):
     old = 0
     if archive is not None:
         if not (isinstance(archive, dict) and type(archive.get("frames")) is int
-                and 0 < archive["frames"] < t["frames"] and len(archive.get("sha256","")) == 64
+                and 0 < archive["frames"] < t["frames"] and archive_verified(archive)
                 and archive == note.get("archive")):
             return "pending", "unverified old segment"
         old = archive["frames"]

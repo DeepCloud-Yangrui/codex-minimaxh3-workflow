@@ -1,3 +1,7 @@
+import subprocess
+import tempfile
+from pathlib import Path
+from h3edit import sha
 import unittest
 
 import h3stats
@@ -47,11 +51,25 @@ class TrialRules(unittest.TestCase):
     def test_insert_and_retime(self):
         pick=list(range(9,41))
         self.assertEqual(self.check([row()],pick)["numerator"],0)
-        self.plan["targets"]["A"].update(archive=dict(sha256="a"*64,frames=40))
-        self.note.update(archive=dict(sha256="a"*64,frames=40))
-        self.assertEqual(self.check([row()],pick)["numerator"],1)
-        self.note["archive"]["sha256"]="b"*64
-        self.assertFalse(self.check([row()],pick)["available"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"old.mp4"
+            subprocess.run(["ffmpeg","-v","error","-nostdin","-f","lavfi","-i",
+                            "testsrc2=size=96x64:rate=24","-frames:v","45","-an",str(path)],check=True)
+            src = dict(sha256=sha(path),frames=40,source=str(path),indices=list(range(40)))
+            self.plan["targets"]["A"]["archive"]=dict(src)
+            self.note["archive"]=dict(src)
+            self.assertEqual(self.check([row()],pick)["numerator"],1)
+            self.note["archive"]["sha256"]="b"*64
+            self.assertFalse(self.check([row()],pick)["available"])
+            for invalid in (dict(src,sha256="z"*64), dict(src,source=str(path)+".missing"),
+                            dict(src,indices=[0]*40), dict(src,indices=list(range(9,49)))):
+                self.plan["targets"]["A"]["archive"]=invalid
+                self.note["archive"]=invalid
+                self.assertFalse(self.check([row()],pick)["available"])
+            self.plan["targets"]["A"]["archive"]=src
+            self.note["archive"]=src
+            path.write_bytes(b"changed")
+            self.assertFalse(self.check([row()],pick)["available"])
         del self.plan["targets"]["A"]["archive"]
         self.plan["targets"]["A"]["retime"]=[j for j in range(9,45) for _ in range(2)]
         self.assertEqual(self.check([row()],self.plan["targets"]["A"]["retime"])["numerator"],1)
