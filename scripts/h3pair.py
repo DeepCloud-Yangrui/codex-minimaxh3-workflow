@@ -92,7 +92,80 @@ def eligibility(takes):
     return [t["take"] for t in takes if t.get("blockers") == [] and t.get("reviewed") is True]
 
 
-def compare(config, out):
+def observation(pair, judgment):
+    """Bind one human comparison to both candidates, without accepting a take."""
+    clean = dict(pair)
+    pid = clean.pop("pair_id")
+    must(pid == judgment.get("pair_id") == digest(clean), "历史比较已改变")
+    takes = pair["takes"]
+    a, b = takes
+    routes = [t["route"] for t in takes]
+    fields = ("model", "board", "width", "height", "fps", "frames", "seed", "prompt", "fixed_refs")
+    must(all(a[key] is not None and a[key] == b[key] for key in fields) and
+         all(t[k] == pair[k] for t in takes for k in ("project", "sequence", "shot")),
+         "本组镜头、提示词或种子不同")
+    must(not pair["difference"] and len(set(routes)) == 2 and a["sha256"] != b["sha256"],
+         "拍法对照条件有差异，不能计入胜率")
+    must(len(eligibility(takes))==2 and all(numeric(t.get("seconds")) for t in takes),
+         "阻断未解、复核或耗时不全")
+    must(len(judgment.get("blind", [])) == 2 and all(
+        isinstance(s, str) and s.strip() for s in [*judgment["blind"],judgment.get("actor"),
+                                                    judgment.get("reason")]), "缺少盲看或复核记录")
+    winner = judgment["winner"]
+    must(winner in ("A", "B", "tie", "neither"), "不可判不计比较")
+    failed = judgment.get("failed", [])
+    must(set(failed) <= set(routes), "失败拍法不在本组")
+    return dict(project=pair["project"], sequence=pair["sequence"], shot=pair["shot"], kind=pair["kind"],
+                seed=a["seed"], routes=routes, controlled=True, failed=failed,
+                winner=routes["AB".index(winner)] if winner in ("A","B") else None,
+                gpu_seconds={t["route"]:t["seconds"] for t in takes},
+                variable=pair["variable"], input_id=digest([a[k] for k in (
+                    "model","board","width","height","fps","frames","prompt","fixed_refs")]))
+
+
+def experiment(observations, kind, routes, variable):
+    """Use a complete 3 × 3 design before suggesting a route. No auto-selection."""
+    history = []
+    for item in observations:
+        try:
+            row = observation(item["pair"], item["judgment"])
+        except (ValueError, TypeError, KeyError):
+            result = advice([], kind, routes)
+            result.update(reason="比较记录缺失、存在阻断或对照条件不一致，仅看样本")
+            return result
+        if row["kind"] == kind and set(row["routes"]) == set(routes) and row["variable"] == variable:
+            history.append(row)
+    result = advice(history, kind, routes)
+    candidate = result["trial"]
+    result["trial"] = None
+    groups = {(r["project"],r["sequence"]) for r in history}
+    inputs = {(r["shot"],r["input_id"]) for r in history}
+    if (len(groups) != 1 or len(inputs) != 3 or len(history) != 9 or
+            (result["shots"],result["seeds"],result["pairs"]) != (3,3,9)):
+        result["reason"] = "待补同类三镜各三个共用种子的九对独立盲看，不能据此推荐"
+    elif candidate:
+        wins = Counter(r["shot"] for r in history if r["winner"] == candidate)
+        if sum(n>=2 for n in wins.values()) >= 2:
+            result["trial"] = candidate
+        else:
+            result["reason"] = "胜出集中在个别镜头，保留两种拍法"
+    return result
+
+
+def alignable(take):
+    """Legacy numeric hints may prompt review but cannot establish action synchronization."""
+    from h3events import event_anchor
+    result = dict(take, anchors={})
+    for name, record in take.get("actual_events", {}).items():
+        if record.get("stage") != "verified" or record.get("end") != record.get("start", -2)+1:
+            continue
+        x, y, w, h = record["box"]
+        must(x+w <= take["width"] and y+h <= take["height"], "动作区域超出底片")
+        result = event_anchor(result, record, name)
+    return result
+
+
+def compare(config, out, *, edit_anchors=False):
     takes = config["takes"]
     must(len(takes) == 2 and len({t["take"] for t in takes}) == 2, "two distinct takes")
     must(all(t["take"].strip() and t["route"].strip() for t in takes), "missing take or route")
@@ -100,29 +173,46 @@ def compare(config, out):
         must(all(t[k] == config[k] and t[k] for t in takes), "different "+k)
     must(config["variable"].strip() and config["kind"].strip(), "declare a variable and shot kind")
     items = []
+    event_names = set()
     for t in takes:
         p = Path(t["path"])
         w, h, fps, frames = probe(p)
-        must(fps in (24, 30) and 0 < frames <= 345, "candidate frame rate or length")
+        must(fps in (24, 30) and 0 < frames <= (432 if edit_anchors else 345), "candidate frame rate or length")
         actual = sha(p)
         must(t.get("sha256", actual) == actual, "candidate changed")
         must(t.get("seconds") is None or numeric(t["seconds"]), "invalid cost")
-        items.append(dict(t, width=w, height=h, fps=fps, frames=frames, sha256=actual))
+        info = dict(t, width=w, height=h, fps=fps, frames=frames, sha256=actual)
+        event_names.update(t.get("anchors", {}))
+        event_names.update(t.get("actual_events", {}))
+        if edit_anchors:
+            info["anchors"] = t["edit_anchors"]
+            event_names.update(info["anchors"])
+        else:
+            info = alignable(info)
+        if "keep" in t:
+            from h3handles import required
+            required(t["keep"], frames)
+        items.append(info)
     a, b = items
     differences = [k for k in ("model", "board", "width", "height", "fps", "frames", "seed",
                                "prompt", "fixed_refs")
                    if k not in a or k not in b or a[k] != b[k] or a[k] is None]
     clocks = [timeline(items)]
-    for event in sorted({e for t in items for e in t.get("anchors", {})}):
+    for event in sorted(event_names):
         clocks.append(timeline(items, event))
-    history = advice(config.get("history", []), config["kind"], [t["route"] for t in items])
+    history = experiment(config.get("observations", []), config["kind"],
+                         [t["route"] for t in items], config["variable"])
+    if config.get("history"):
+        legacy = advice(config["history"], config["kind"], [t["route"] for t in items])
+        history["legacy_pairs"] = legacy["pairs"]
+        history["reason"] += "。旧统计仅供回看"
     if a["route"] == b["route"]:
         differences.append("same_route")
     if differences or len(eligibility(items)) < 2 or a["sha256"] == b["sha256"]:
         history["trial"] = None
         history["reason"] += "。当前有不可比条件、相同底片或未通过项，不推荐替换"
     result = dict(project=config["project"], sequence=config["sequence"], shot=config["shot"],
-                  takes=items, difference=differences, variable=config["variable"], clocks=clocks,
+                  takes=items, kind=config["kind"], difference=differences, variable=config["variable"], clocks=clocks,
                   eligible=eligibility(items), history=history, selected=None)
     result["pair_id"] = digest(result)
     out = Path(out)
@@ -135,7 +225,7 @@ def compare(config, out):
             Image.frombytes("RGB", size, data).save(out/letter/f"{i}.png", compress_level=2)
         must(sha(p) == take["sha256"], "changed during export")
     save(out/"pair.json", result)
-    view = dict(result, takes=[{k: v for k, v in t.items() if k not in ("path", "prompt", "fixed_refs")}
+    view = dict(result, takes=[{k: v for k, v in t.items() if k not in ("path", "prompt", "fixed_refs", "actual_events")}
                                for t in items])
     js = json.dumps(view, ensure_ascii=False).replace("<", r"\u003c")
     (out/"index.html").write_text(HTML.replace("@DATA@", js), encoding="utf8")
@@ -196,6 +286,9 @@ def propose(pair, choice, current, context=None):
              sha(now["path"]) == t["sha256"], "source changed")
         start, end = choice["from"], choice["to"]
         must(type(start) is int and type(end) is int and 0 <= start < end <= t["frames"], "trim bounds")
+        must(now.get("keep", []) == t.get("keep", []) and
+             now.get("actual_events", {}) == t.get("actual_events", {}), "动作记录已变，请重审")
+        must(all(start <= a < b <= end for a,b in t.get("keep", [])), "选段会截断必须保留的动作")
         selected = dict(take=t["take"], source_sha256=t["sha256"], source_fps=t["fps"],
                         source_frames=list(range(start, end)))
     else:
@@ -257,13 +350,14 @@ document.onkeydown=e=>{if(!e.target.closest('input,select,textarea')&&['ArrowLef
 el('reveal').onclick=()=>{blind=['A','B'].map(k=>el('text'+k).value.trim());if(!blind.every(Boolean)){el('warn').textContent='请先填写 A 和 B 的观察。';return}
 el('warn').textContent='';el('details').hidden=false;el('reveal').disabled=true;['A','B'].forEach(k=>el('text'+k).readOnly=true);
 let lines=d.takes.map((t,k)=>{let ok=d.eligible.includes(t.take);if(ok)el('pick').add(new Option('试剪 '+'AB'[k],k));
-return 'AB'[k]+' · '+t.route+' / '+(t.seconds==null?'耗时未知':t.seconds.toFixed(2)+' 秒')+' / 重试 '+(t.retries??'未知')+' / '+(ok?'可试剪':'待核或有阻断')});
+return 'AB'[k]+' · '+t.route+' / '+(t.seconds==null?'耗时未知':t.seconds.toFixed(2)+' 秒')+' / 重试 '+(t.retries??'未知')+' / '+(ok?'可试剪':'待核或有阻断')+' / 必留区间 '+JSON.stringify(t.keep||[])});
 lines.push('对照变量 '+d.variable,'不同或缺失条件 '+(d.difference.join(', ')||'无'),'可比历史 '+d.history.shots+' 镜 / '+d.history.seeds+' 个种子',d.history.reason);
 if(d.history.trial)lines.push('可试拍 '+d.history.trial);else lines.push(d.history.pilot);
 el('cost').textContent=lines.join('\n')};
 el('download').onclick=()=>{const k=el('pick').value,t=d.takes[k],v={pair_id:d.pair_id,action:t?'trim':k,actor:el('actor').value.trim(),reason:el('why').value.trim(),blind};
 if(!v.actor||!v.reason){el('warn').textContent='请填复核人和理由。';return}
 if(t){let x=el('start').valueAsNumber,y=el('end').valueAsNumber;
+if(!(t.keep||[]).every(([a,b])=>x<=a&&b<=y)){el('warn').textContent='该选段未保留完整动作。';return}
 if(!(Number.isInteger(x)&&Number.isInteger(y)&&x>=0&&x<y&&y<=t.frames)){el('warn').textContent='试剪区间越界或为空。';return}
 Object.assign(v,{take:t.take,from:x,to:y})}
 el('warn').textContent='';let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(v,null,2)],{type:'application/json'}));

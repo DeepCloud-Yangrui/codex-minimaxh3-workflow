@@ -127,6 +127,7 @@ def event_anchor(take, record, name):
          take.get("attempt_id", r["attempt_id"]) == r["attempt_id"], "候选与事件不一致")
     out = deepcopy(take)
     out.setdefault("anchors", {})[name] = r["start"]
+    out.setdefault("actual_events", {})[name] = deepcopy(r)
     return out
 
 
