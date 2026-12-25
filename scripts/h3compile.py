@@ -270,6 +270,13 @@ def prepare(root, board, specname, confirmation=None):
             context = dict(scene=scenes[shot["scene_id"]],director=report["director"],
                            assets=entries,width=source.get("width",896),height=source.get("height",384))
             row.update(make_job(root,shot,spec,opt,context,catalog,upstream))
+            if "intent" in row:
+                import h3first
+                gate = row["gate"] = h3first.inspect(shot,row)
+                need(not gate.get("issues"), "，".join(gate.get("issues",[])))
+                if gate["status"]=="pending":
+                    raise Clarify("请重新核对首图和裁切并记录 first_review")
+                row["job"]["_managed"] = dict(video=gate["video"])
             row["fingerprint"] = checksum(dict(row=row,board=baseline,view_digests=seen,
                 upstream=upstream,scene=context["scene"],director=context["director"]))
             if confirmed.get(sid)!=row["fingerprint"]:

@@ -153,6 +153,9 @@ def launch(args, before_dispatch=None):
     require(args.stage!='frames' or all(j['mode']!='ref2va' for j,_ in jobs),'Ref2VA needs video stage')
     require(not args.film or (args.stage=='all' and len({(j['width'],j['height']) for j,_ in jobs})==1),
             'Film requires same-size video jobs')
+    from h3first import dispatch
+    for src in sources:
+        dispatch(src,args.stage,before_dispatch is not None)
     out = args.out.resolve()
     if before_dispatch is not None:
         before_dispatch(jobs,identities,args.stage,out)
