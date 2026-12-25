@@ -53,7 +53,7 @@ def require(ok, message):
 def normalize(src):
     j = read(src)
     mode = j.setdefault('mode','first_frame')
-    require(mode in ('first_frame','first_last_frame','existing_first_frame','existing_first_last_frame','existing_first_generate_last_frame'), 'mode')
+    require(mode in ('first_frame','first_last_frame','existing_first_frame','existing_first_last_frame','existing_first_generate_last_frame','ref2va'), 'mode')
     name = j.setdefault('prefix',src.stem)
     require(re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,47}',name) and
             name.upper() not in ['AUX','NUL','CON','PRN',*[f'{n}{i}' for n in ('LPT','COM') for i in range(10)]], 'prefix')
@@ -72,6 +72,10 @@ def normalize(src):
     require(j['width']%16==j['height']%16==0 and (j['frames']-5)%17==0,'dimensions / 17k+5 frames')
     require(j['video_steps'] in (8,20),'video_steps')
     require(isinstance(j.get('video_prompt'),str) and j['video_prompt'].strip(),'video_prompt')
+    if mode=='ref2va':
+        from h3refs import compile_refs
+        return compile_refs(j,src.parent)
+    require('refs' not in j,'refs require ref2va')
     assets = {}
 
     def source(value, dst):
@@ -121,8 +125,11 @@ def launch(args):
     require(len(set(n.lower() for n in names))==len(names),'duplicate prefix')
     for j,_ in jobs:
         print(j['prefix'], j['mode'],j['backend'],j['width'],j['height'],j['frames'],'frames',flush=True)
+        for ref in j.get('refs',[]):
+            print(ref)
     if args.cmd=='validate':
         return
+    require(args.stage!='frames' or all(j['mode']!='ref2va' for j,_ in jobs),'Ref2VA needs video stage')
     require(not args.film or (args.stage=='all' and len({(j['width'],j['height']) for j,_ in jobs})==1),
             'Film requires same-size video jobs')
     out = args.out.resolve()
@@ -144,6 +151,9 @@ def launch(args):
             z.writestr(root+'job.json',json.dumps(j,ensure_ascii=False,indent=2))
             z.writestr(root+'input/',b'')
             for dst,p in assets.items():
+                if dst.endswith('.mp4'):
+                    z.write(p,root+'input/'+dst)
+                    continue
                 png = sp.check_output(['ffmpeg','-v','error','-nostdin','-i',str(p),'-frames:v','1',
                                        '-c:v','png','-f','image2pipe','-'])
                 z.writestr(root+'input/'+dst,png)
@@ -154,6 +164,34 @@ def launch(args):
               'nohup python3 -u worker.py > run.log 2>&1 < /dev/null & echo $!'),flush=True)
     if not args.detach:
         fetch(out,True)
+
+
+def status(out):
+    """Read only this batch's private queue. Never resubmit an uncertain job."""
+    tag = read(out/'receipt.json')['tag']
+    require(re.fullmatch('run_[0-9a-f]{32}',tag),'Invalid receipt')
+    program = """import json, pathlib, urllib.request
+root=pathlib.Path('.')
+print('results ready' if (root/'results.zip').exists() else 'inspect run.log before retry')
+for file in root.glob('*/queue.txt'):
+    item=json.loads(file.read_text())
+    pid=item.get('prompt_id')
+    print(file.parent.name, 'submitted' if pid else 'response missing', pid or item['client_id'])
+    try:
+        def get(endpoint):
+            with urllib.request.urlopen('http://127.0.0.1:'+str(int(item['port']))+'/'+endpoint,timeout=3) as r:
+                return json.load(r)
+        for state,rows in get('queue').items():
+            for row in rows:
+                if row[1]==pid or item['client_id'] in str(row[3]):
+                    print(state,row[1])
+        for k,v in get('history/'+(pid or '')).items():
+            if k==pid or item['client_id'] in str(v.get('prompt',[])):
+                print(k,v.get('status',{}).get('status_str'))
+    except OSError:
+        print('private worker ended, see batch log')
+"""
+    print(ssh(f"cd {BASE}/{tag} || exit 93; tail -5 run.log; python3 - <<'H3STATUS'\n"+program+"\nH3STATUS"))
 
 
 def fetch(out,wait):
@@ -190,7 +228,7 @@ def fetch(out,wait):
             target.mkdir(exist_ok=True)
             require(target.resolve().parent==out.resolve(),'Unexpected link')
             for file,digest in manifest['sha256'].items():
-                require(re.fullmatch(r'(first|last|reference|pose\d+)\.png|take\.mp4|(job|images|graph)\.json',file),'file')
+                require(re.fullmatch(r'(first|last|reference|pose\d+|ref[0-8])\.png|(take|motion[0-2])\.mp4|(job|images|graph)\.json',file),'file')
                 data = z.read(name+'/'+file)
                 require(hashlib.sha256(data).hexdigest()==digest,'Checksum '+file)
                 write_once(target/file,data)
@@ -243,6 +281,8 @@ def main():
     p = sub.add_parser('fetch')
     p.add_argument('out',type=Path)
     p.add_argument('--wait',action='store_true')
+    p = sub.add_parser('status')
+    p.add_argument('out',type=Path)
     sub.add_parser('doctor')
     args = parser.parse_args()
     if args.cmd=='doctor':
@@ -257,7 +297,9 @@ def main():
                   'ai-video/ComfyUI/models/vae/minimax_h3_video_vae_fp16.safetensors; '
                   'do test -s "$f" || { echo "MISSING $f" >&2; exit 94; }; done; echo "Required paths OK"'))
         return
-    if args.cmd=='fetch':
+    if args.cmd=='status':
+        status(args.out)
+    elif args.cmd=='fetch':
         fetch(args.out,args.wait)
     else:
         launch(args)

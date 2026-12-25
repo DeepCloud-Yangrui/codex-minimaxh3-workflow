@@ -19,6 +19,8 @@ ENV = HOME / 'my_software/miniconda3/envs'
 COMFY = HOME / 'ai-video/ComfyUI'
 MODEL = 'minimax_h3_fl2va_pruned_int8_convrot.safetensors'
 CLIP = 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors'
+REF_MODEL = 'minimax_h3_ref2va_pruned_int8_convrot.safetensors'
+AUDIO_VAE = 'minimax_h3_audio_vae_fp32.safetensors'
 VAE = 'minimax_h3_video_vae_fp16.safetensors'
 TURBO = 'minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors'
 
@@ -57,6 +59,22 @@ def graph(j):
         prompt += '\noverall_soundscape: N/A\nnon_diegetic_music: N/A'
     pos = node(5, 'MiniMaxH3ImageToVideo', clip=clip, vae=vae, prompt=prompt,
                width=j['width'], height=j['height'], length=j['frames'], first_frame=first, **opts)
+    if j['mode']=='ref2va':
+        del g['1']
+        g['2']['inputs']['unet_name']=REF_MODEL
+        refs = {}
+        for i,ref in enumerate(j['refs']):
+            n = 30+i*2
+            if ref['kind']=='image':
+                output = node(n,'LoadImage',image=ref['file'])
+            else:
+                video = node(n,'LoadVideo',file=ref['file'])
+                output = node(n+1,'GetVideoComponents',video=video)
+            refs["ref_{0}s.ref_{0}_{1}".format(ref['kind'],ref['index'])]=output
+        pos = node(5,'MiniMaxH3ReferenceToVideo',clip=clip,vae=vae,
+                   audio_vae=node(14,'VAELoader',vae_name=AUDIO_VAE),ref_image_size='match',
+                   prompt=j['video_prompt'], width=j['width'],height=j['height'],
+                   length=j['frames'],**refs)
     for k, guide in enumerate(j['guides']):
         image = node(15+2*k, 'LoadImage', image=f'pose{k}.png')
         pos = node(16+2*k, 'MiniMaxH3AddGuide', positive=pos, vae=vae, latent=['5', 1],
@@ -108,7 +126,14 @@ def animate(folder, env, g):
                 raise TimeoutError('ComfyUI startup')
             if proc.poll() is not None or any(req('queue').values()):
                 raise RuntimeError('Expected a new private queue')
-            pid = req('prompt', dict(prompt=g, client_id=uuid.uuid4().hex))['prompt_id']
+            if g['5']['class_type']=='MiniMaxH3ReferenceToVideo':
+                if not req('object_info/MiniMaxH3ReferenceToVideo'):
+                    raise RuntimeError('Ref2VA node unavailable')
+            client_id=uuid.uuid4().hex
+            receipt=folder/'queue.txt'
+            receipt.write_text(json.dumps(dict(port=port,client_id=client_id)))
+            pid = req('prompt', dict(prompt=g, client_id=client_id))['prompt_id']
+            receipt.write_text(json.dumps(dict(port=port,client_id=client_id,prompt_id=pid)))
             print(folder.name, 'H3', pid, flush=True)
             deadline = time.monotonic()+5400
             while time.monotonic() < deadline:
@@ -134,6 +159,10 @@ def animate(folder, env, g):
 
 def render(folder, gpu, stage):
     j = json.loads((folder/'job.json').read_text())
+    if j['mode']=='ref2va':
+        for path in ('diffusion_models/'+REF_MODEL,'vae/'+AUDIO_VAE):
+            if not (COMFY/'models'/path).is_file():
+                raise FileNotFoundError(path)
     if j['video_steps']==8 and stage!='frames' and not (COMFY/'models/loras'/TURBO).is_file():
         raise FileNotFoundError(TURBO)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), HF_HUB_OFFLINE='1',
@@ -153,7 +182,8 @@ def render(folder, gpu, stage):
         (folder/'graph.json').write_text(json.dumps(g, ensure_ascii=False, indent=2))
         details['prompt_id'] = animate(folder, env, g)
     details['seconds'] = round(time.monotonic()-t, 2)
-    files = [*folder.glob('*.json'), *folder.glob('*.mp4'), *(folder/'input').glob('*.png')]
+    files = [*folder.glob('*.json'), *folder.glob('*.mp4'), *(folder/'input').glob('*.png'),
+             *(folder/'input').glob('motion*.mp4')]
     details['sha256'] = {f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
     (folder/'manifest.json').write_text(json.dumps(details, indent=2))
     print(folder.name, 'OK', details['seconds'], flush=True)
@@ -182,6 +212,7 @@ def main():
             break
     errors = {}
     records = {}
+    queued = time.time()
 
     def consume(gpu):
         while not pending.empty():
@@ -193,14 +224,25 @@ def main():
                 folder = pending.get_nowait()
             except queue.Empty:
                 break
-            item = records[folder.name] = dict(shot_id=folder.name, take_id=ROOT.name,
+            item = records[folder.name] = dict(shot_id=folder.name, take_id=ROOT.name, queued=queued,
                 gpu=gpu, started=time.time(), status='failed', review='pending', stage=cfg['stage'])
+            monitor = None
+            usage = folder/'gpu.csv'
             try:
+                with usage.open('w') as f:
+                    monitor = sp.Popen(['nvidia-smi','-i',str(gpu),'--query-gpu=memory.used',
+                                        '--format=csv,noheader,nounits','-l','2'],stdout=f)
                 job = json.loads((folder/'job.json').read_text())
-                item.update(frames=job['frames'], fps=24, model=MODEL,
-                            input_sha256=hashlib.sha256((folder/'job.json').read_bytes()).hexdigest())
+                inputs = hashlib.sha256((folder/'job.json').read_bytes())
+                for path in sorted((folder/'input').iterdir()):
+                    inputs.update(path.name.encode())
+                    inputs.update(hashlib.sha256(path.read_bytes()).digest())
+                item.update(frames=job['frames'], fps=24, model=REF_MODEL if job['mode']=='ref2va' else MODEL,
+                            input_sha256=inputs.hexdigest())
                 render(folder, gpu, cfg['stage'])
                 item['status']='success'
+                if cfg['stage']!='frames':
+                    item['source_sha256']=json.loads((folder/'manifest.json').read_text())['sha256']['take.mp4']
             except Exception as e:
                 errors[folder.name] = str(e)
                 item['reason']=type(e).__name__
@@ -208,6 +250,13 @@ def main():
             finally:
                 item['ended']=time.time()
                 item['seconds']=round(item['ended']-item['started'],3)
+                if monitor is not None:
+                    monitor.terminate()
+                    monitor.wait()
+                    samples=[int(x) for x in usage.read_text().splitlines() if x.strip().isdigit()]
+                    if samples:
+                        item['gpu_peak_mib']=max(samples)
+                item['gpu_seconds']=item['seconds']  # reserved worker interval, not kernel activity
 
     with futures.ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(consume, [g for g,l in locks]))
@@ -220,7 +269,8 @@ def main():
     with zipfile.ZipFile(ROOT/'partial.zip', 'x', compression=zipfile.ZIP_STORED) as z:
         for name in cfg['names']:
             folder = ROOT/name
-            for f in [*folder.glob('*.json'), *folder.glob('*.mp4'), *(folder/'input').glob('*.png')]:
+            for f in [*folder.glob('*.json'), *folder.glob('*.mp4'), *(folder/'input').glob('*.png'),
+                      *(folder/'input').glob('motion*.mp4')]:
                 z.write(f, name+'/'+f.name)
         z.writestr('errors.json',json.dumps(errors, indent=2))
         z.writestr('tasks.json',json.dumps(dict(tasks=[records[n] for n in cfg['names']]),indent=2))
