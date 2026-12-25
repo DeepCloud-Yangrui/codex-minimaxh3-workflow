@@ -412,7 +412,11 @@ def write_once(path,data):
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    import sys
+    if sys.argv[1:2]==["workflow"]:
+        from h3workflow import main as workflow
+        return workflow(sys.argv[2:])
+    parser = argparse.ArgumentParser(epilog="For projects: studio.py workflow --help")
     sub = parser.add_subparsers(dest='cmd',required=True)
     for name in ['validate','run']:
         p = sub.add_parser(name)
