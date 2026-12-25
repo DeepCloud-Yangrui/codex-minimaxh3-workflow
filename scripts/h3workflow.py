@@ -111,6 +111,24 @@ def resume(root):
     return out
 
 
+def pilot_status(study,trial):
+    """Recompute the pilot limit from observed debits. Never accept a saved report as a grant."""
+    from h3pilot import decide_progress
+    if not isinstance(study["criteria"],dict) or study["criteria"].get("denominator")!=12:
+        return None
+    active={v["shot"] for v in trial["attempts"]}
+    groups=study["plan"]["groups"]
+    phase=next((g["id"] for g in reversed(groups) if active.intersection(g["shots"])),groups[0]["id"])
+    return decide_progress(study,trial,phase)
+
+
+def current_trial(root,plan,rows):
+    from h3trialrules import decide
+    notes=read(root/"reviews.json") if (root/"reviews.json").is_file() else {}
+    cut=read(root/"cut.json") if (root/"cut.json").is_file() else {}
+    return decide(plan,rows,notes,cut)
+
+
 def report(root):
     import h3trial
     root=Path(root)
@@ -122,10 +140,12 @@ def report(root):
         out["images"]=sum(r["images"] for r in rows)
         out["video"]=sum(r["video"] for r in rows)
         out["attempts"]=rows
-        notes=read(root/"reviews.json") if (root/"reviews.json").is_file() else {}
-        cut=read(root/"cut.json") if (root/"cut.json").is_file() else {}
-        from h3trialrules import decide
-        out["trial"]=decide(plan,rows,notes,cut)
+        out["trial"]=current_trial(root,plan,rows)
+        pilot=pilot_status(read(root/"study.json"),dict(out["trial"],attempts=rows))
+        if pilot:
+            out["pilot"]=pilot
+            if pilot["state"]=="stop":
+                out["next"]="已经触发停拍。保留原始回执，停止新增请求"
         out["repair_count"]=sum(r["video"] and r.get("purpose")=="repair" for r in rows)
         out["remaining"]=[plan["video"]-out["video"],plan["images"]-out["images"]]
         out["approved_duration"]=None
@@ -213,7 +233,19 @@ def enroll(root,study,actions,packets):
     return check(root)
 
 
-def dispatch(root,jobs,stage,out,gpus=(),parallel=1):
+def reuse_in_project(root,parents):
+    """Accept explicit completed local batches. The transfer catalog rechecks identity and hashes."""
+    result=[]
+    for candidate in parents:
+        folder=Path(candidate).resolve()
+        require(folder.parent==Path(root).resolve() and (folder/"receipt.json").is_file()
+                and (folder/"tasks.json").is_file() and read(folder/"receipt.json").get("budgeted") is True,
+                "Select a completed managed batch from this project")
+        result.append(folder)
+    return result
+
+
+def dispatch(root,jobs,stage,out,gpus=(),parallel=1,reuse=()):
     import studio
     from h3trial import inventory
     from h3study import verify
@@ -226,8 +258,12 @@ def dispatch(root,jobs,stage,out,gpus=(),parallel=1):
     pre=resume(root)
     require(not (pre["unknown"] or pre["issues"] or pre["pending"]),"Resolve workflow checks first")
     ledger=root/"quota.sqlite"
-    plan,_=inventory(ledger)
+    plan,rows=inventory(ledger)
     require(plan["digest"]==spec["plan_digest"],"Wrong ledger")
+    status=pilot_status(study,dict(current_trial(root,plan,rows),attempts=rows))
+    if status:
+        require(status["state"]!="stop","Pilot stopped: "+", ".join(status["reasons"]))
+        require(not status["unknown"],"Resolve original dispatch first")
     ident(out)
     require(jobs and 1<=parallel<=8,"Batch size")
     for path in map(Path,jobs):
@@ -245,7 +281,7 @@ def dispatch(root,jobs,stage,out,gpus=(),parallel=1):
                 if task.get(k):
                     require(review["images"][k]==sha(Path(path).parent/task[k]),"Changed approved input")
     args=argparse.Namespace(cmd="run",jobs=list(map(Path,jobs)),ledger=ledger,stage=stage,out=root/out,
-                            parallel=parallel,detach=True,film=False,gpus=list(gpus))
+                            parallel=parallel,detach=True,film=False,gpus=list(gpus),reuse=reuse_in_project(root,reuse))
     record(root,out,"pending","check original dispatch before retry")
     try:
         studio.launch(args)
@@ -265,6 +301,7 @@ def main(argv):
     parser.add_argument("--stage",choices=["frames","all"])
     parser.add_argument("--out")
     parser.add_argument("--parallel",type=int,default=1)
+    parser.add_argument("--reuse",type=Path,action="append",default=[])
     parser.add_argument("--gpus",type=int,nargs="+",choices=range(8))
     parser.add_argument("--actor",default="")
     parser.add_argument("--reason",default="")
@@ -276,7 +313,7 @@ def main(argv):
     elif a.operation=="recover":
         value=recover(a.root,a.out,a.actor,a.reason)
     elif a.operation=="send":
-        value=dispatch(a.root,a.jobs,a.stage,a.out,a.gpus or [],a.parallel)
+        value=dispatch(a.root,a.jobs,a.stage,a.out,a.gpus or [],a.parallel,a.reuse)
     else:
         value={"init":init,"check":check,"next":resume,"resume":resume,"report":report}[a.operation](a.root)
     print(json.dumps(value,ensure_ascii=False,indent=2))

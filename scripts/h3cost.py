@@ -166,7 +166,8 @@ def reconcile_costs(tasks, ledger, sources=None, labor=None, *, prior=None, revi
                          status=state, video=charge['video'], images=charge['images'],
                          retry=bool(task.get('retry_of')), repair=task.get('purpose')=='repair',
                          started=start, ended=end, gpu_seconds=gpu,
-                         queue_seconds=start-queued if None not in (queued,start) else None,
+                         queue_seconds=start-queued if None not in (queued,start) else
+                         seconds(evidence.get('queue_seconds'), 'queue_seconds'),
                          download_seconds=seconds(evidence.get('download_seconds'), 'download_seconds'),
                          manual_minutes=seconds(task.get('manual_minutes'), 'manual_minutes')))
     summary = dict(project_id=plan['project'], sequence_id=plan['sequence'], **aggregate(rows),

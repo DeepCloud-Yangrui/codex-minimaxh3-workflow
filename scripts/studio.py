@@ -231,7 +231,7 @@ def package(out,names,identities,sources,jobs,args,budgeted,known=None):
              for src,(j,assets) in zip(sources,jobs)}
     save(out/'local-inputs.json',local)
     with zipfile.ZipFile(out/'request.zip','x') as z:
-        z.writestr('batch.json',json.dumps(batch))
+        z.writestr('batch.json',json.dumps(dict(batch,budgeted=budgeted)))
         for f in ('worker.py','stills.py'):
             z.write(HERE/f,f)
         for j,assets in jobs:

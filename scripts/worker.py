@@ -197,14 +197,11 @@ def task_ids(cfg, name, batch):
     return dict(cfg['identities'][name], batch_id=batch, prefix=name)
 
 
-def main():
+QUEUE_LIMIT = 120
+
+
+def claim_cards(cfg, count):
     import fcntl
-    os.umask(0o077)
-    cfg = json.loads((ROOT/'batch.json').read_text())
-    import queue
-    pending = queue.Queue()
-    for name in cfg['names']:
-        pending.put(ROOT/name)
     locks = []
     for gpu in idle(device_list()):
         if cfg['gpus'] and gpu not in cfg['gpus']:
@@ -216,15 +213,30 @@ def main():
             lock.close()
             continue
         locks.append((gpu,lock))
-        if len(locks)>=min(cfg['parallel'],pending.qsize()):
+        if len(locks)>=min(cfg['parallel'],count):
             break
+    return locks
+
+
+def main():
+    os.umask(0o077)
+    cfg = json.loads((ROOT/'batch.json').read_text())
+    import queue
+    pending = queue.Queue()
+    for name in cfg['names']:
+        pending.put(ROOT/name)
     errors = {}
     records = {}
     queued = time.time()
 
+    managed = cfg.get('budgeted') is True
+    deadline = time.monotonic() + QUEUE_LIMIT
+
     def consume(gpu):
         while not pending.empty():
             if gpu not in idle(device_list()):
+                if managed:
+                    return  # release before waiting or considering another card
                 time.sleep(3)
                 if gpu not in idle(device_list()):
                     return
@@ -254,9 +266,9 @@ def main():
                 item.update(frames=job['frames'], fps=24, model=REF_MODEL if job['mode']=='ref2va' else MODEL,
                             input_sha256=inputs.hexdigest())
                 render(folder, gpu, cfg['stage'])
-                item['status']='success'
                 if cfg['stage']!='frames':
                     item['source_sha256']=json.loads((folder/'manifest.json').read_text())['sha256']['take.mp4']
+                item['status']='success'
             except Exception as e:
                 errors[folder.name] = str(e)
                 item['reason']=type(e).__name__
@@ -272,15 +284,34 @@ def main():
                         item['gpu_peak_mib']=max(samples)
                 item['gpu_seconds']=item['seconds']  # reserved worker interval, not kernel activity
 
+    def run_locked(pair):
+        gpu, lock = pair
+        with lock:
+            consume(gpu)
+
+    # The original request owns one deadline. Only jobs not yet dequeued
+    # can use a later slot. A render error never puts an item back.
+    reason = 'No eligible idle GPU'
     with futures.ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(consume, [g for g,l in locks]))
-    for _,lock in locks:
-        lock.close()
+        while not pending.empty():
+            locks = claim_cards(cfg, pending.qsize())
+            list(pool.map(run_locked, locks))
+            if pending.empty() or not managed:
+                break
+            left = deadline - time.monotonic()
+            if left > 0:
+                print('Waiting for eligible GPU, pending', pending.qsize(), flush=True)
+                time.sleep(min(3, left))
+            if time.monotonic() >= deadline:
+                reason += f' within {QUEUE_LIMIT}s queue window'
+                break
     while not pending.empty():
         name = pending.get().name
-        errors[name] = 'No eligible idle GPU'
+        errors[name] = reason
         records[name] = dict(**task_ids(cfg, name, ROOT.name), stage=cfg['stage'],
                              status='failed', reason=errors[name], gpu_seconds=0)
+        if managed:
+            records[name].update(queued=queued, queue_seconds=round(max(0, time.time()-queued), 3))
     with zipfile.ZipFile(ROOT/'partial.zip', 'x', compression=zipfile.ZIP_STORED) as z:
         for name in cfg['names']:
             folder = ROOT/name

@@ -27,6 +27,16 @@ class TestCostReport(unittest.TestCase):
     def costs(self, **kw):
         return h3cost.reconcile_costs(self.records, (self.plan, self.jobs), **kw)
 
+    def test_expired_before_start(self):
+        for k in ("started","ended"):
+            self.a.pop(k,None)
+        self.a.update(gpu_seconds=0,queue_seconds=120.5)
+        report=self.costs()
+        self.assertEqual(report["timing"]["queue_seconds"]["known_sum"],120.5)
+        self.a.update(queue_seconds=-1)
+        with self.assertRaises(ValueError):
+            self.costs()
+
     def test_concurrent_duplicate_retry_image_counts(self):
         r = self.costs()
         self.assertEqual((r['attempts'], r['images'], r['video'], r['image_jobs']), (3, 2, 2, 1))

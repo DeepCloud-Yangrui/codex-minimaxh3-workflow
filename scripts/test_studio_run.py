@@ -101,3 +101,23 @@ class EnrolledProject(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"seed"):
                     w.dispatch(root,[job],"frames","wrong")
             self.assertEqual(h3trial.inventory(root/"quota.sqlite")[1],[])
+
+    def test_reuse_does_not_open_independent_paths(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/"example"
+            w.init(root)
+            with patch.object(studio,"launch",side_effect=AssertionError):
+                with self.assertRaises(ValueError):
+                    w.dispatch(root,[], "all", "demo", reuse=["another"])
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/"project"
+            root.mkdir()
+            with self.assertRaises(ValueError):
+                w.reuse_in_project(root,[root.parent])
+            prior=root/"first"
+            prior.mkdir()
+            with self.assertRaises(ValueError):
+                w.reuse_in_project(root,[prior])
+            w.write(prior/"receipt.json",dict(budgeted=True))
+            w.write(prior/"tasks.json",dict(tasks=[]))
+            self.assertEqual(w.reuse_in_project(root,[prior]),[prior])
