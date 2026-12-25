@@ -14,6 +14,28 @@ def execution(row):
     return tuple(values[k] for k in JOB_IDS)
 
 
+def verified_attempt(plan,key,shot,video,folder):
+    """Resolve a historical debit only against its own receipt and finished task."""
+    tag=read(folder/'receipt.json')['tag']
+    matches=[]
+    for task in read(folder/'tasks.json')['tasks']:
+        if task.get('batch_id')!=tag:
+            continue
+        project,sequence,s,t,a=execution(task)
+        if ((project,sequence,s)==(plan['project'],plan['sequence'],shot)
+                and '/'.join([s,t,a])==key and task['stage']==('all' if video else 'frames')):
+            matches.append(task)
+    require(len(matches)==1 and matches[0]['status'] in ('failed','success'),
+            'Unknown historical task '+key)
+    task=matches[0]
+    require(task.get('purpose') and shot in plan['targets'],'Missing purpose or target')
+    if video and task['status']=='success':
+        from h3project import child,digest
+        movie=child(folder,ident(task['prefix']))/'take.mp4'
+        require(digest(movie)==task['source_sha256'],'Changed historical source')
+    return task
+
+
 def unique(tasks):
     """Repeated downloads are equal, a new batch with a reused attempt ID is not."""
     attempts = {}

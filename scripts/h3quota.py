@@ -31,6 +31,10 @@ def summary(db):
     require(data,'Initialize the production budget first')
     plan=json.loads(data[0])
     rows=db.execute('SELECT shot,video,images FROM tasks').fetchall()
+    from h3runplan import current
+    active=current(db)
+    if active:
+        plan=active
     return dict(plan=plan, video=sum(v for _,v,_ in rows),images=sum(n for _,_,n in rows),
                 pending=sorted(set(plan['shots'])-{s for s,v,_ in rows if v}))
 
@@ -78,6 +82,9 @@ def reserve_batch(path, rows, out):
     require(Path(path).is_file(),'Initialize the production budget first')
     with closing(connect(path)) as db, db:
         db.execute('BEGIN IMMEDIATE')
+        from h3runplan import writable
+        registered=writable(db)
+        require(not registered,'Registered plan is read-only until group checks are installed')
         plan=summary(db)['plan']
         for who,v,n in rows:
             require(type(v) is int and type(n) is int and v in (0,1) and 0<=n<=2 and v+n>0,
