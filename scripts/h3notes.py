@@ -130,25 +130,36 @@ def ingest(folder, ledger, report):
     return dict(session=sid, duplicate=False, imported=len(notes))
 
 
-def pending(cuts, ledger):
+def _effective(issue, cuts, version):
+    """The most recent fix, verification or exception only covers its own edit."""
+    if issue['status'] in ('review','resolved','accepted'):
+        latest = issue['history'][-1]
+        if not version or latest.get('version') != version or latest.get('edit') != cuts['edit_id']:
+            return 'recheck'
+    return issue['status']
+
+
+def pending(cuts, ledger, version=None):
     sessions, returned, issues, records = _state(ledger, cuts['project_id'])
     blocking = {'session/'+sid: ['receipt missing', s['actor'], s['edit']]
                 for sid,s in sessions.items() if sid not in returned}
     for uid, issue in issues.items():
-        if issue['severity']=='阻断' and issue['status'] not in ('resolved','accepted'):
-            blocking['issue/'+uid] = [issue['status'],issue['edit'],issue['note']]
+        state = _effective(issue,cuts,version)
+        if issue['severity']=='阻断' and state not in ('resolved','accepted'):
+            blocking['issue/'+uid] = [state,issue['edit'],issue['note']]
     return blocking, key(records) if records else None
 
 
 def status(folder, ledger):
-    cuts, _, _ = _read(folder)
+    cuts, _, version = _read(folder)
     sessions, returned, issues, _ = _state(ledger,cuts['project_id'])
     for item in issues.values():
+        item['status'] = _effective(item,cuts,version)
         item['suggested_frames'] = [
             f['frame'] for f in cuts['frames']
             if f['source_sha256']==item['source'] and f['source_frame']==item['evidence'][3]]
     return dict(sessions=sessions, receipts=list(returned), issues=issues,
-                pending=pending(cuts,ledger)[0])
+                pending=pending(cuts,ledger,version)[0])
 
 
 def update(folder, ledger, uid, action, actor, evidence_text, reason=''):
@@ -158,12 +169,15 @@ def update(folder, ledger, uid, action, actor, evidence_text, reason=''):
     must(uid in issues and actor.strip() and evidence_text.strip(),
          'Known issue, reviewer and evidence required')
     previous = issues[uid]['status']
+    current = _effective(issues[uid],cuts,version)
+    # Preserve the previous recorded state for append-only history replay.
+    verify_from = ('review','recheck') if previous=='resolved' else ('review',)
     choices = {
-        'fixed': (('pending','reopened'),'review'),
-        'verify': (('review',),'resolved'),
-        'accept-exception': (('pending','reopened','review'),'accepted'),
-        'reopen': (('review','resolved','accepted'),'reopened')}
-    must(action in choices and previous in choices[action][0], 'Invalid issue transition')
+        'fixed': (('pending','reopened','recheck'),'review'),
+        'verify': (verify_from,'resolved'),
+        'accept-exception': (('pending','reopened','review','recheck'),'accepted'),
+        'reopen': (('review','resolved','accepted','recheck'),'reopened')}
+    must(action in choices and current in choices[action][0], 'Invalid issue transition')
     if action == 'accept-exception':
         must(reason.strip(), 'Explicit user exception and reason required')
     return _append(ledger, 'update', project, issue=uid, previous=previous, action=action,

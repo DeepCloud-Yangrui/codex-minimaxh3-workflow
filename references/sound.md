@@ -9,7 +9,7 @@
 - 每轨的 file 使用相对路径，source 是来源记录号，license 是授权凭据，rights_scope 是获准用途。authorized 只能在核实后设为 true。建议用 sha256 锁定音频版本。报告里每一项 audio_inputs 都有实际摘要。
 - start、end 是最终画面的零起始帧区间，含头不含尾。offset_samples 是原素材重采样到 48 kHz 后的入点。gain_db 是调整量。foley 和 dialogue 的每条轨道至少要有一次实测，长对白按台词分轨。
 - 每条 dialogue 记录 speaker、text、mouth_visible。画面有字幕时用 caption 关联从 1 开始的字幕行，核对文字和时间覆盖。一个字幕行对应一条对白，若一句拆成多行请逐段登记。只含对白或动作音的版本也要核实其他两段的实际同步，不能虚构听到的事件。
-- 计划 events 每项包含 frame、name、track。轨号从 1 开始。登记画面能辨认的实际事件，例如手指碰杯、可见的发音或杯子落桌。目标参考响度由 reference_lufs 指定，默认 −16 LUFS。
+- 计划 events 每项包含 frame、name、track。轨号从 1 开始。登记画面能辨认的实际事件，例如手指碰杯、可见的发音或杯子落桌。实测事件必须同时匹配计划的帧号、事件名和轨号。旧计划省略轨号时，只能在该帧恰好一轨有效时沿用。目标参考响度由 reference_lufs 指定，默认 −16 LUFS。
 
 ## 先看画面再听最终文件
 

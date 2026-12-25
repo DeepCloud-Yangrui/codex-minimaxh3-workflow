@@ -91,6 +91,42 @@ class Notes(unittest.TestCase):
         self.assertIn('issue/N17',summary['pending'])
         self.assertEqual(len(summary['issues']['N17']['history']),5)
 
+    def test_restore_requires_verification_for_current_edit(self):
+        self.ingest([self.note])
+        # Same samples and source mapping in two different edits.
+        self.cut['edit_id']='E02'
+        self.action('fixed')
+        self.action('verify')
+        r.confirm(self.folder,self.ledger,'mock','fixture','revision')
+        self.assertFalse(self.pending())
+        for edit in ('E01','E02'):
+            self.cut['edit_id']=edit
+            self.assertEqual(self.pending()['issue/N17'][0],'recheck')
+            self.assertEqual(n.status(self.folder,self.ledger)['issues']['N17']['status'],'recheck')
+            with self.assertRaisesRegex(ValueError,'local reviews'):
+                r.confirm(self.folder,self.ledger,'mock','fixture','revision')
+            self.action('verify')
+            self.assertEqual(set(self.pending()),{'film'})
+            r.confirm(self.folder,self.ledger,'mock','fixture','revision')
+            self.assertFalse(self.pending())
+        self.hashes[2]='b'*64
+        self.assertIn('issue/N17',self.pending())
+
+    def test_exception_and_pending_repair_do_not_follow_another_edit(self):
+        self.ingest([self.note])
+        self.action('accept-exception','explicit fixture exception')
+        self.cut['edit_id']='E02'
+        self.assertEqual(self.pending()['issue/N17'][0],'recheck')
+        with self.assertRaises(ValueError):
+            self.action('verify')
+        self.action('fixed')
+        self.cut['edit_id']='E01'
+        with self.assertRaises(ValueError):
+            self.action('verify')
+        self.action('fixed')
+        self.action('verify')
+        self.assertNotIn('issue/N17',self.pending())
+
     def test_legacy_preview_never_closes_session(self):
         valid=dict(self.note,project='demo',edit='E01')
         old=n.preview_legacy(self.folder,[valid,dict(valid,edit='wrong'),{}])

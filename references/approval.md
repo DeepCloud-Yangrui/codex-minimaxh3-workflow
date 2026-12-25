@@ -54,3 +54,7 @@ python h3review.py issue E03 --ledger review --issue 问题号 --value verify --
 4. 老版数组批注用 python h3review.py preview-notes E02 --file review-notes.json 只读预览。逐项核对后在新会话重新登记。缺版本、无摘要的不能当作已收到的正式回执。离线回执靠登记和回收管理，浏览器未知的未提交内容仍须审片人负责核实。
 
 脚本集成可用 h3notes.open_session、evidence、receipt、ingest。单独执行 session 只登记会话，适合有配套导出逻辑的审片工具。普通用户用 page 一步生成会话和页面。
+
+### 恢复旧剪辑后如何复核
+
+每条阻断意见按最后一次决定的剪辑编号和整片摘要生效。换版或恢复旧剪辑时，即使两份文件画面一样，编号不同也会显示 recheck。若上一轮已经核实修复，复看当前剪辑后可用 verify 登记新的证据。若上一轮只做了修复或接受了例外，须在当前剪辑重新登记 fixed 再 verify，或按用户明确决定重新登记 accept-exception。重新切回另一版仍需核对该版。意见复核完成后还需确认整片。

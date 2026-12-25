@@ -48,6 +48,22 @@ class Sound(unittest.TestCase):
     def sign(self, receipt=None):
         return sound.signoff(self.plan,self.report,receipt or self.receipt,self.tech)
 
+    def test_matching_event_on_wrong_track_is_not_a_measurement(self):
+        self.plan['tracks'].append(dict(self.plan['tracks'][0],kind='foley'))
+        self.report['audio_inputs'].append(dict(track=2,kind='foley',sha256='input2'))
+        self.receipt['track_reviews'].append(dict(track=2,listening='mock'))
+        self.plan['events'][0]['track']=1
+        self.events[1]['track']=2
+        self.receipt.update(sound.binding(self.plan,self.report))
+        with self.assertRaisesRegex(ValueError,'track 1'):
+            self.sign()
+        self.events.append(dict(self.events[1],track=1))
+        self.assertEqual(len(self.sign()),4)
+        self.plan['events'][0].pop('track')
+        self.receipt.update(sound.binding(self.plan,self.report))
+        with self.assertRaisesRegex(ValueError,'Ambiguous'):
+            self.sign()
+
     def test_no_machine_only_pass(self):
         self.assertEqual(len(self.sign()),3)
         for invalid in (dict(actor=''),dict(listened_to_final_file=False),dict(decision='pending'),

@@ -94,8 +94,16 @@ def signoff(plan, report, audio, technical):
     events = audio.get('events')
     drift = measurements(events,technical['fps'],technical['frames'])
     for planned in plan.get('events',[]):
-        require(any(x['frame']==planned['frame'] and x['name']==planned['name'] for x in events),
-                f"Missing event {planned['name']} F{planned['frame']}")
+        frame = integer(planned.get('frame'),'planned frame',0,technical['frames']-1)
+        track = planned.get('track')
+        if track is None:
+            active = [r['track'] for r in rows if r['start']<=frame<r['end']]
+            require(len(active)==1, f'Ambiguous planned track F{frame}, specify track')
+            track = active[0]
+        integer(track,'planned track',1,len(rows))
+        require(any(x['frame']==frame and x['name']==planned['name'] and
+                    x.get('track')==track for x in events),
+                f"Missing event {planned['name']} F{frame} on track {track}")
     notes = audio.get('track_reviews',[])
     require(len(notes)==len(rows),'Missing human track reviews')
     for row,note in zip(rows,notes):

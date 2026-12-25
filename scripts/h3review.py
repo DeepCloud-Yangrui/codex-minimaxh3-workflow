@@ -70,12 +70,13 @@ def _review(folder, ledger):
                for item,state in states.items()}
     missing = {k:v for k,v in missing.items() if v}
     film = snapshot(cuts, hashes)
-    unresolved, history = h3notes.pending(cuts, ledger)
+    version = key(film)
+    unresolved, history = h3notes.pending(cuts, ledger, version)
     missing.update(unresolved)
     proof = key(sorted(decisions.items()))
     if history is not None:
         proof = key([proof, history])
-    status = dict(version=key(film), decisions=proof, diff=None, protection=None, pending=[])
+    status = dict(version=version, decisions=proof, diff=None, protection=None, pending=[])
     if not lock:
         status['pending'].append('confirm full film')
     else:
