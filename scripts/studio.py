@@ -50,8 +50,9 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def normalize(src):
-    j = read(src)
+def normalize(src, document=None):
+    from copy import deepcopy
+    j = read(src) if document is None else deepcopy(document)
     if '_compiled' in j:
         from h3compile import recheck
         recheck(j)
@@ -125,11 +126,11 @@ def normalize(src):
     return wire,assets
 
 
-def launch(args):
-    jobs = [normalize(p.resolve()) for p in args.jobs]
+def prepare_jobs(paths):
+    sources = [read(src) for src in paths]
+    jobs = [normalize(p.resolve(), src) for p,src in zip(paths,sources)]
     names = [j['prefix'] for j,_ in jobs]
     require(len(set(n.lower() for n in names))==len(names),'duplicate prefix')
-    sources = [read(src) for src in args.jobs]
     identities = {}
     if any('identity' in src for src in sources):
         from h3project import identity
@@ -138,6 +139,11 @@ def launch(args):
                 'Use a separate batch per project and sequence')
         require(len({(i['shot_id'], i['take_id']) for i in identities.values()}) == len(names),
                 'Use distinct takes for parallel versions')
+    return jobs,names,identities,sources
+
+
+def launch(args, before_dispatch=None):
+    jobs,names,identities,sources = prepare_jobs(args.jobs)
     for j,_ in jobs:
         print(j['prefix'], j['mode'],j['backend'],j['width'],j['height'],j['frames'],'frames',flush=True)
         for ref in j.get('refs',[]):
@@ -148,6 +154,8 @@ def launch(args):
     require(not args.film or (args.stage=='all' and len({(j['width'],j['height']) for j,_ in jobs})==1),
             'Film requires same-size video jobs')
     out = args.out.resolve()
+    if before_dispatch is not None:
+        before_dispatch(jobs,identities,args.stage,out)
     out.mkdir(parents=True,exist_ok=False)
     tag = 'run_'+uuid.uuid4().hex
     dest = BASE+'/'+tag
@@ -211,7 +219,38 @@ for file in root.glob('*/queue.txt'):
     print(ssh(f"cd {BASE}/{tag} || exit 93; tail -5 run.log; python3 - <<'H3STATUS'\n"+program+"\nH3STATUS"))
 
 
-def fetch(out,wait):
+def resume_zip(out, tag):
+    """Resume only a verified prefix. Never dispatch a job when fetching."""
+    require(re.fullmatch('run_[0-9a-f]{32}',tag), 'Invalid receipt')
+    tmp = out/'download.part'
+    require(not tmp.is_symlink(), 'Unexpected download link')
+    remote = BASE+'/'+tag+'/results.zip'
+    n = tmp.stat().st_size if tmp.exists() else 0
+    digest = hashlib.sha256()
+    if n:
+        with tmp.open('rb') as src:
+            for block in iter(lambda: src.read(1024*1024),b''):
+                digest.update(block)
+    meta = ssh(f'test -f {remote} || exit 93; wc -c < {remote}; '
+               f'head -c {n} {remote} | sha256sum; sha256sum {remote}').splitlines()
+    total = int(meta[0])
+    require(0 <= n <= total and digest.hexdigest()==meta[1].split()[0],
+            'Partial data differs. Keep it for inspection and use a fresh output copy.')
+    expected = meta[2].split()[0]
+    if n < total:
+        host,port,_ = connection()
+        # No user-provided local path appears in the SFTP batch language.
+        sp.run(['sftp','-q','-P',port,*OPTIONS,'-b','-',host],
+               input=('reget '+remote+' download.part\n' if n else 'get '+remote+' download.part\n').encode(),
+               cwd=out,check=True)
+    with tmp.open('rb') as src:
+        src.seek(n)
+        for block in iter(lambda: src.read(1024*1024),b''):
+            digest.update(block)
+    require(tmp.stat().st_size==total and digest.hexdigest()==expected, 'Incomplete resumed archive')
+
+
+def fetch(out,wait,resume=False):
     receipt = read(out/'receipt.json')
     tag = receipt['tag']
     require(re.fullmatch('run_[0-9a-f]{32}',tag),'Invalid receipt')
@@ -219,7 +258,7 @@ def fetch(out,wait):
     deadline = time.monotonic()+10800
     last = None
     while True:
-        state = ssh(f'cd {dest} || exit 93; if test -f results.zip; then echo READY; else tail -5 run.log; fi')
+        state = ssh(f'cd {dest} || exit 93; if test -f results.zip; then echo READY; elif test -f run.log; then tail -5 run.log; else echo "Waiting for upload or worker startup"; fi')
         if state=='READY':
             break
         if state!=last:
@@ -231,7 +270,10 @@ def fetch(out,wait):
             raise RuntimeError('Check remote run.log and use fetch, do not resubmit')
         time.sleep(20)
     tmp = out/'download.part'
-    transfer(tmp,dest+'/results.zip',True)
+    if resume:
+        resume_zip(out,tag)
+    else:
+        transfer(tmp,dest+'/results.zip',True)
     with zipfile.ZipFile(tmp) as z:
         errors = json.loads(z.read('errors.json'))
         for name in receipt['names']:
@@ -307,6 +349,7 @@ def main():
     p = sub.add_parser('fetch')
     p.add_argument('out',type=Path)
     p.add_argument('--wait',action='store_true')
+    p.add_argument('--resume',action='store_true',help='Verify partial zip and continue via SFTP')
     p = sub.add_parser('status')
     p.add_argument('out',type=Path)
     sub.add_parser('doctor')
@@ -326,7 +369,7 @@ def main():
     if args.cmd=='status':
         status(args.out)
     elif args.cmd=='fetch':
-        fetch(args.out,args.wait)
+        fetch(args.out,args.wait,args.resume)
     else:
         launch(args)
 
