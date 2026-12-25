@@ -1,0 +1,4 @@
+interface:
+  display_name: "codex-minimaxh3工作流"
+  short_description: "用 Qwen-Image 2.1 与八卡服务器制作镜头、续拍、审片和剪辑"
+  default_prompt: "使用 $codex-minimaxh3 将我的分镜制作成可编辑的短片。"

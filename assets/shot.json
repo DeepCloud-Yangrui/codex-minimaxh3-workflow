@@ -1,0 +1,15 @@
+{
+  "mode": "first_frame",
+  "prefix": "DuelApproach",
+  "image_prompt": "电影宽银幕横构图，宋代双枪骑将董平，三十岁，英气俊朗，束发，墨绿色鎏金山文甲，暗红短披风，在黑色战马上向画面左侧驰骋。他左右手各握一杆笔直的长枪，两杆平行指向左前方，枪头带红缨，上下分离清晰可辨。侧面中远景，完整黑马的轮廓，主体位于画面偏右，左侧留空间。背景远山，夕阳金色的光穿过扬起的尘土，宣纸质感，黑色硬朗细密排线，古典中国连环画，淡彩工笔，画面干净，无字无水印。",
+  "image_seed": 102,
+  "image_steps": 40,
+  "video_prompt": "One uninterrupted lateral tracking shot. The black horse gallops to the LEFT, legs extending and gathering, hooves kicking up ochre dust. The rider in emerald and gold stays balanced in the saddle, both rigid spears held steady in separate hands, red tassels and cape stream right. The distant hills slide slowly to the right. Keep the same hand-inked outlines and amber backlight. No cuts or lettering.",
+  "video_seed": 219,
+  "width": 896,
+  "height": 384,
+  "frames": 39,
+  "video_steps": 20,
+  "guides": [],
+  "backend": "qwen21"
+}

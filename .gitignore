@@ -1,0 +1,27 @@
+# 只跟踪工作流。用户影片、连接配置和任务包放在项目目录。
+__pycache__/
+*.py[cod]
+.venv/
+*.log
+*.mp4
+*.mkv
+*.wav
+*.mov
+*.mp3
+*.png
+*.jpg
+*.webp
+*.safetensors
+*.zip
+*.part
+.env*
+*.pem
+*.key
+server.json
+.config/
+private/
+outputs/
+runs/
+*.sqlite*
+*.db
+.DS_Store
