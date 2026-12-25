@@ -7,6 +7,12 @@ description: 用 Qwen-Image 2.1 与 MiniMax H3 完成分镜预演、连续镜头
 
 V2 由 Codex 读剧本、写分镜、看实际画面、提出返工建议并执行脚本。保留已有选版，用户决定是否采用新候选。默认制作静音画面。升级、退回、测试和证据范围见[版本记录](references/versions.md)。
 
+## V2.2.1 先登记拍摄计划，再按组执行
+
+- 新的受管项目先按[计划和账本](references/runplan.md)登记主拍、目标帧数、前置组和上限。将登记返回的版本和摘要带到每个任务。旧账本先迁移副本，核查未匹配项。未登记的历史项目没有分组放行证明。
+- 按[任务尝试与恢复](references/attempts.md)区分预留、已发、失败重试和改拍。未知请求只查原回执。[故障恢复](references/recovery221.md)说明如何查账、何时可以冲正和怎样安全回读旧工程。
+- 组内审完真实素材，用[组间放行](references/group-gate.md)登记复核。旧审核被撤回或底片变更后停止推进。按[实际剪入帧](references/trial.md)查首轮，按[旧来源与耗时](references/stats.md)另计返工与复用。所有技术判断均不替代内容审批。
+
 ## V2.2.0 先确认要拍什么，再查实际画面
 
 1. 旧项目先留[素材和审批对照清单](references/baseline22.md)，用副本演练。新建整片时使用 managed 分镜。把观众要看懂的变化写入[导演意图](references/intent.md)，用[节拍预演](references/beats.md)判断起势、关键动作和收势分别有什么画面依据。静态复用须明说。
