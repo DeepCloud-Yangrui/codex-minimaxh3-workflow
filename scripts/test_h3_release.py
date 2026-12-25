@@ -32,6 +32,8 @@ class Release(unittest.TestCase):
             self.assertRaises(ValueError,review.release,folder,ledger,root,root/'blocked')
             for kind in ('technical','visual','selection'):
                 review.decision(folder,ledger,['all'],kind,'pass','synthetic test pattern only','fixture')
+            self.assertRaises(ValueError,review.release,folder,ledger,root,root/'unconfirmed')
+            review.confirm(folder,ledger,'complete test pattern','fixture')
             review.release(folder,ledger,root,root/'published')
             self.assertEqual(edit.sha(folder/'preview.mp4'),edit.sha(root/'published/preview.mp4'))
             review.restore(folder,ledger,root,root/'copy')

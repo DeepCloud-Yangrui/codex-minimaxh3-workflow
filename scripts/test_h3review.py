@@ -34,14 +34,16 @@ class Review(unittest.TestCase):
             self.record('technical')
         self.record('visual')
         self.record('selection')
+        self.assertEqual(set(r.inspect(None,self.ledger)[2]),{'film'})
+        r.confirm(self.ledger,self.ledger,'mock film','fixture')
         self.assertFalse(r.inspect(None,self.ledger)[2])
         self.cuts['frames'][1]['crop'][0]=1
-        self.assertEqual(set(r.inspect(None,self.ledger)[2]),{'shot/B','cut/1/A-B','cut/2/B-C'})
+        self.assertEqual(set(r.inspect(None,self.ledger)[2]),{'shot/B','cut/1/A-B','cut/2/B-C','film'})
         self.cuts['frames'][1]['crop'][0]=0
         self.assertFalse(r.inspect(None,self.ledger)[2])
         self.record('selection','withdraw')
         self.assertTrue(r.inspect(None,self.ledger)[2])
-        self.assertEqual(len(list(self.ledger.glob('*.json'))),4)
+        self.assertEqual(len([f for f in self.ledger.glob('*.json') if not f.name.endswith('cut-lock.json')]),4)
 
     def test_event(self):
         self.cuts.update(events={'grip':['A','C']})

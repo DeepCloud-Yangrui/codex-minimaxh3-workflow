@@ -2,7 +2,6 @@
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -11,10 +10,7 @@ import uuid
 
 from h3edit import check_sources, load, render, sha, validate
 from h3project import dump, require
-
-
-def key(data):
-    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+from h3lock import key, normalized, snapshot, differences, protection
 
 
 def checked(folder):
@@ -31,14 +27,14 @@ def checked(folder):
     return cuts, hashes
 
 
-def fingerprints(cuts, hashes):
+def fingerprints(cuts, hashes, local=True):
     """Keep unchanged shots approved but invalidate affected boundaries and linked events."""
     out = {}
     groups = defaultdict(list)
     rows = cuts['frames']
     meta = [cuts[k] for k in ('project_id','width','height','fps')]
     for i, row in enumerate(rows):
-        groups[row['shot']].append([row, hashes[i]])
+        groups[row['shot']].append([normalized(row) if local else row, hashes[i]])
     for sid, group in groups.items():
         out['shot/'+sid] = key([meta, group])
     for i in range(1,len(rows)):
@@ -51,27 +47,88 @@ def fingerprints(cuts, hashes):
     return out
 
 
-def inspect(folder, ledger):
+def _review(folder, ledger):
     cuts, hashes = checked(folder)
     refs = fingerprints(cuts, hashes)
+    legacy = fingerprints(cuts, hashes, local=False)
     states = {k:{} for k in refs}
+    decisions, lock = {}, None
     if ledger.exists():
         for file in sorted(ledger.glob('*.json')):
             record = load(file)
             if record['project'] != cuts['project_id']:
                 continue
+            if record['kind'] == 'film':
+                lock = record
+                continue
             for item, sig in record['targets'].items():
-                if refs.get(item) == sig:
+                if item in refs and sig in (refs[item], legacy[item]):
                     states[item][record['kind']] = record['decision']
+                    decisions[item, record['kind']] = [file.name, key(record)]
     missing = {item:[k for k in ('technical','visual','selection') if state.get(k) != 'pass']
                for item,state in states.items()}
-    return cuts, refs, {k:v for k,v in missing.items() if v}
+    missing = {k:v for k,v in missing.items() if v}
+    film = snapshot(cuts, hashes)
+    proof = key(sorted(decisions.items()))
+    status = dict(version=key(film), decisions=proof, diff=None, protection=None, pending=[])
+    if not lock:
+        status['pending'].append('confirm full film')
+    else:
+        base = lock['snapshot']
+        require(key(base) == lock['version'], 'Damaged cut lock')
+        if lock['decision'] != 'pass':
+            status['pending'].append('film approval withdrawn')
+        if lock['decisions'] != proof:
+            status['pending'].append('review decisions changed')
+        if lock['version'] != status['version']:
+            diff = differences(base, film)
+            status['diff'] = diff
+            status['pending'].append('film changed')
+            for field in ('deleted','added','removed_cuts','added_cuts','events','delta','reordered','fields'):
+                if diff[field]:
+                    status['pending'].append(f'{field}: {diff[field]}')
+            change = cuts.get('change', {})
+            if change.get('parent') == base['edit'] and 'interval' in change:
+                status['protection'] = protection(base, film, change['interval'])
+                if not status['protection']['passed']:
+                    status['pending'].append('protected source or picture changed')
+    if status['pending']:
+        missing['film'] = status['pending']
+    return cuts, refs, missing, film, status
+
+
+def inspect(folder, ledger):
+    return _review(folder,ledger)[:3]
+
+
+def film_status(folder, ledger):
+    return _review(folder,ledger)[4]
+
+
+def confirm(folder, ledger, evidence, actor, reason='', value='pass'):
+    require(value in ('pass','withdraw') and actor.strip() and evidence.strip(),
+            'Explicit film decision, actor and evidence required')
+    cuts, _, missing, film, status = _review(folder,ledger)
+    if value == 'pass':
+        require(not missing.keys() - {'film'}, 'Complete local reviews before film confirmation')
+        if status['diff'] is not None:
+            require(reason.strip(), 'Describe the intended revision, timing and sync review')
+        if status['protection'] is not None:
+            require(status['protection']['passed'], 'Changed protected frames')
+    else:
+        require(not status['diff'], 'Withdraw the locked film, not a different candidate')
+    return log(ledger,dict(project=cuts['project_id'],edit=cuts['edit_id'],kind='film',actor=actor,
+                           targets={},evidence=evidence,decision=value,reason=reason,snapshot=film,
+                           version=status['version'],decisions=status['decisions'],
+                           changes=status['diff'],protection=status['protection']))
+
 
 
 def log(ledger, obj):
     ledger.mkdir(exist_ok=True,parents=True)
     now = datetime.now(timezone.utc)
-    path = ledger/(now.strftime('%Y%m%dT%H%M%S%f')+'-'+uuid.uuid4().hex+'.json')
+    suffix = '-cut-lock.json' if obj['kind']=='film' else '.json'
+    path = ledger/(now.strftime('%Y%m%dT%H%M%S%f')+'-'+uuid.uuid4().hex+suffix)
     dump(path,dict(obj, recorded=now.isoformat()))
     return path
 
@@ -103,13 +160,19 @@ def decision(folder, ledger, targets, kind, value, evidence, actor, reason=''):
 def release(folder, ledger, root, out):
     cuts, refs, missing = inspect(folder,ledger)
     require(not missing, 'Pending, changed or rejected: '+json.dumps(missing,ensure_ascii=False))
+    evidence = [(str(f.relative_to(ledger)),sha(f)) for f in sorted(ledger.rglob('*.json'))]
     check_sources(cuts, root)
     out.mkdir(parents=True,exist_ok=False)
     for name in ['reference.mkv','preview.mp4','cuts.json','frames.json','report.json']:
         shutil.copyfile(folder/name,out/name)
-    checked(out)
-    dump(out/'release.json',dict(project=cuts['project_id'],edit=cuts['edit_id'],targets=refs,
-                                 evidence=[(f.name,sha(f)) for f in sorted(ledger.glob('*.json'))]))
+    require(checked(out) == checked(folder), 'Copied cut differs')
+    require(inspect(out,ledger) == (cuts, refs, {}), 'Review changed during release')
+    require(evidence == [(str(f.relative_to(ledger)),sha(f)) for f in sorted(ledger.rglob('*.json'))],
+            'Approval ledger changed during release')
+    marker = out/'release.pending'
+    dump(marker,dict(project=cuts['project_id'],edit=cuts['edit_id'],targets=refs,
+                                 evidence=evidence))
+    marker.replace(out/'release.json')
 
 
 def restore(folder, ledger, root, out):
@@ -181,7 +244,7 @@ a.download='review-notes.json';a.click()};show(0)</script></html>"""
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('action',choices=['page','status','record','release','restore'])
+    parser.add_argument('action',choices=['page','status','record','release','restore','diff','confirm'])
     parser.add_argument('folder',type=Path)
     parser.add_argument('--other',type=Path)
     parser.add_argument('--ledger',type=Path)
@@ -201,6 +264,10 @@ if __name__ == '__main__':
         require(a.ledger,'--ledger required')
         if a.action=='status':
             print(json.dumps(inspect(a.folder,a.ledger)[2],ensure_ascii=False,indent=2))
+        elif a.action=='diff':
+            print(json.dumps(film_status(a.folder,a.ledger),ensure_ascii=False,indent=2))
+        elif a.action=='confirm':
+            print(confirm(a.folder,a.ledger,a.evidence,a.actor,a.reason,a.value))
         elif a.action=='record':
             print(decision(a.folder,a.ledger,a.targets,a.kind,a.value,a.evidence,a.actor,a.reason))
         else:

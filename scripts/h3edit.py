@@ -132,6 +132,7 @@ def replace(old, patch, a, b, edit_id, retime=False):
     changes = dict(parent=old["edit_id"], patch=patch["edit_id"], interval=[a, b], delta=delta)
     if delta:
         changes["subtitle_shift"] = {"from_frame": b, "by_frames": delta, "review_crossing": [a, b]}
+        changes["audio_shift"] = deepcopy(changes["subtitle_shift"])
         changes["shifted_cuts"] = [
             {"shot": row["shot"], "old": row["frame"], "new": row["frame"] + delta}
             for i, row in enumerate(tail) if i == 0 or row["shot"] != tail[i-1]["shot"]]
@@ -160,6 +161,16 @@ def compare(old, new, allow=None, old_hashes=None, new_hashes=None):
     bad = [r["frame"] for r in diff if r["protected"]]
     return dict(allowed=[a, b], protected=q-p-(b-a), checked_pixels=visual,
                 passed=not bad, violations=bad, changes=diff)
+
+
+def compare_shifted(old, new, allow, old_hashes, new_hashes):
+    """Always check mapping and lossless pixels for duration-changing edits."""
+    from h3lock import snapshot, protection
+    compatible(old, new)
+    for c, table in ((old, old_hashes), (new, new_hashes)):
+        must(isinstance(table, list) and len(table) == len(c['frames']) and
+             all(re.fullmatch(r"[0-9a-f]{64}", h) for h in table), "incomplete frame hashes")
+    return protection(snapshot(old, old_hashes), snapshot(new, new_hashes), allow)
 
 
 def probe(path):
@@ -398,7 +409,12 @@ def main():
         data = [] if args.mapping_only else [verified_hashes(f.parent) for f in (args.cuts, args.other)]
         if data:
             must(args.cuts.name == args.other.name == "cuts.json", "use rendered cuts.json")
-        result = compare(cuts, load(args.other), args.allow, *data)
+        other = load(args.other)
+        if bounds(cuts) != bounds(other):
+            must(args.allow and data, "variable length requires --allow and verified lossless renders")
+            result = compare_shifted(cuts, other, args.allow, *data)
+        else:
+            result = compare(cuts, other, args.allow, *data)
         if args.out:
             save(args.out, result)
         print(json.dumps(result, ensure_ascii=False))
@@ -407,7 +423,7 @@ def main():
         cuts = replace(cuts, load(args.patch), *args.range, args.id, args.retime)
     if args.cmd == "restore":
         cuts = restore(cuts, args.id)
-    check_parent = args.cmd in ("replace", "restore") and not getattr(args, "retime", False)
+    check_parent = args.cmd in ("replace", "restore")
     if check_parent:
         must(args.cuts.name == "cuts.json", "replace or restore from rendered cuts.json")
         old_pixels = verified_hashes(args.cuts.parent)
@@ -415,7 +431,8 @@ def main():
     print(json.dumps(report, ensure_ascii=False))
     if check_parent:
         old = load(args.cuts)
-        result = compare(old, cuts, getattr(args, "range", None),
+        method = compare_shifted if bounds(old) != bounds(cuts) else compare
+        result = method(old, cuts, getattr(args, "range", None),
                          old_pixels, verified_hashes(args.out))
         save(args.out/"comparison.json", result)
         must(result["passed"], f'changed protected frames {result["violations"]}')
