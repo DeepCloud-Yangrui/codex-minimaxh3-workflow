@@ -244,6 +244,18 @@ def trials(folder, job, choice, out):
     return guides
 
 
+def interpolate_pose(keys, frame):
+    """Smooth step on each segment, holding the end points."""
+    if frame <= keys[0][0]:
+        return tuple(keys[0][1:])
+    for left, right in zip(keys, keys[1:]):
+        if frame <= right[0]:
+            t = (frame-left[0])/(right[0]-left[0])
+            t = t*t*(3-2*t)
+            return tuple(round(a+(b-a)*t, 5) for a,b in zip(left[1:],right[1:]))
+    return tuple(keys[-1][1:])
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="action", required=True)

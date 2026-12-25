@@ -321,5 +321,13 @@ def preview(root, manifest, out):
     return report
 
 
+def dynamic_preview(spec, out):
+    """Render an explicitly requested local motion rehearsal, leaving stills intact."""
+    from h3animatic import render_animatic, export
+    report = render_animatic(**spec)
+    export(report, out)
+    return report
+
+
 if __name__ == "__main__":
     raise SystemExit(command("preview", preview))

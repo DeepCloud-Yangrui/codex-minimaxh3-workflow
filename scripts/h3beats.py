@@ -212,3 +212,22 @@ def summary(items):
         out.append(f'<p>{status}　{escape(str(choice.get("reason", "")))}</p>')
         out.append("</article>")
     return "".join(out)
+
+
+def reject_preview(path):
+    """Rehearsal frames have provenance in their PNG metadata even after a rename."""
+    if Path(path).suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp'):
+        with Path(path).open("rb") as stream:
+            if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+                return
+        with Image.open(path) as im:
+            need(not im.info.get("h3_review_only"), "预演图未核准，不能直接进入任务包")
+
+
+def visible_run(sequence, region_names, start, end, cut):
+    """Longest contiguous span inside the cut with all required landmarks visible."""
+    best = run = 0
+    for row in sequence[max(start, cut[0]):min(end, cut[1])]:
+        run = run + 1 if set(region_names) <= set(row["visible"]) else 0
+        best = max(best, run)
+    return best

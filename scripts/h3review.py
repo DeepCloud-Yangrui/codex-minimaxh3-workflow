@@ -284,6 +284,12 @@ el('download').onclick=()=>{
  setTimeout(()=>URL.revokeObjectURL(a.href),1000);dirty=false};show(0)</script></html>"""
 
 
+def preview_gaps(report):
+    """Explain missing animation, never promote a drawing to filmed evidence."""
+    return [dict(phase=p["id"], frame=p["first_missing"], reason="coverage")
+            for p in report if p["visible"] < p["minimum"]]
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('action',choices=['page','status','record','release','restore','diff','confirm',

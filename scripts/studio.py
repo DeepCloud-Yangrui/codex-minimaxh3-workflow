@@ -89,6 +89,8 @@ def normalize(src, document=None):
     def source(value, dst):
         p = (src.parent/value).resolve()
         require(p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png','.webp'),'Missing image '+str(p))
+        from h3beats import reject_preview
+        reject_preview(p)
         assets[dst] = p
         return dst
 
