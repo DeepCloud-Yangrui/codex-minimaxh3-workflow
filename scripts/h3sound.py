@@ -53,6 +53,98 @@ def track_sheet(plan, report):
     return rows
 
 
+def review_sheet(plan,cuts,projection):
+    """Useful even for an entirely silent edit with old, unlinked search marks."""
+    from h3events import project_events
+    require(isinstance(projection,dict) and key(project_events(cuts,projection.get('records')))==key(projection),
+            'Changed event evidence or picture edit')
+    picture = []
+    for row in projection['events']:
+        picture.append(dict(event_id=row['event_id'],shot=row['shot_id'],take=row['take_id'],
+                            status=row['status'],stage=row['stage'],source_range=[row['start'],row['end']],
+                            visible_positions=[n-cuts['start'] for n in row['positions']],
+                            evidence=row['evidence']))
+    searches = []
+    for event in plan.get('events',[]):
+        if event.get('track') is not None and event.get('event_id'):
+            searches.extend(event_sheet(dict(plan,events=[event]),cuts,projection))
+        else:
+            searches.append(dict(search_frame=event.get('frame'),event_id=event.get('event_id'),
+                                 track=event.get('track'),name=event.get('name'),frame=None,status='unlinked'))
+    return dict(listening_status='unverified',cut_key=key(cuts),fps=cuts['fps'],picture=picture,
+                captions=plan.get('captions',[]),tracks=len(plan.get('tracks',[])),events=searches)
+
+
+def event_sheet(plan, cuts, projection):
+    """Keep search coordinates, projected coordinates and mix choices distinct."""
+    from h3events import project_events, verified_frame
+    require(isinstance(projection,dict) and key(project_events(cuts,projection.get('records')))==key(projection),
+            'Changed event evidence or picture edit')
+    mapped = {e['event_id']:e for e in projection['events']}
+    seen, sheet = set(), []
+    total = len(cuts['frames'])
+    for i,entry in enumerate(plan.get('events',[]),1):
+        uid = text(entry.get('event_id'),f'event {i} ID')
+        track = integer(entry.get('track'),'planned track',1,len(plan.get('tracks',[])))
+        require((track,uid) not in seen,'Repeated event on this track')
+        seen.add((track,uid))
+        ref = mapped.get(uid)
+        require(ref is not None,'Missing picture event '+uid)
+        actual = None
+        if ref['status']=='verified':
+            actual = verified_frame(cuts,projection,uid)-cuts['start']
+        offset = entry.get('creative_offset_samples',0)
+        reason = entry.get('offset_reason','')
+        require(type(offset) is int,'Creative offset must be an integer')
+        if offset:
+            text(reason,'creative offset reason')
+        sheet.append(dict(event_id=uid,track=track,name=text(entry.get('name'),'event name'),
+                          search_frame=integer(entry.get('frame'),'search frame',0,total-1),
+                          cut_key=projection['cut_key'],status=ref['status'],frame=actual,
+                          source_range=[ref['start'],ref['end']],
+                          positions=[n-cuts['start'] for n in ref['positions']],
+                          creative_offset_samples=offset,offset_reason=reason))
+    return sheet
+
+
+def link_measurements(plan,cuts,audio,technical):
+    require(cuts and technical['fps']==cuts['fps'] and technical['frames']==len(cuts['frames']),
+            'Use the actual cut and matching delivery rate')
+    require(audio.get('source_kind')=='production','Use authorized production audio, not simulated evidence')
+    sheet = event_sheet(plan,cuts,audio.get('picture_events'))
+    events = audio.get('events')
+    require(sheet and isinstance(events,list) and len(events)==len(sheet),'Incomplete event measurements')
+    expected = {(item['event_id'],item['track']):item for item in sheet}
+    for event in events:
+        row = expected.pop((event.get('event_id'),event.get('track')),None)
+        require(row and row['frame'] is not None,'Need a unique verified picture event on this track')
+        require(all(event.get(k)==v for k,v in row.items()),'Changed picture event, track, frame or offset')
+    return sheet
+
+
+def verify_signal(file,inputs,checks):
+    """Reject silence near a reported point. Audibility and interpretation need human review."""
+    starts = {s['codec_type']:float(s.get('start_time',0)) for s in post.streams(file)}
+    first = round(48000*(starts['audio']-starts['video']))
+    raw,_ = post.ff(*post.source(file),'-map','0:a:0','-ac','2','-ar','48000','-f','s16le','-')
+    for row in checks:
+        n = row['measured_sample']
+        i = n-first
+        require(0<=i<len(raw)//4 and any(raw[4*max(0,i-240):4*(i+241)]),
+                'Silent or absent measured region in final mix')
+        ranges = inputs[row['track']-1].get('active_windows',[])
+        require(any(a<=n+240 and b>n-240 for a,b in ranges),
+                'Silent or unverified source track at measured position')
+
+
+def checked_edit(folder,report):
+    from h3review import checked
+    cuts,hashes = checked(folder)
+    require(report['input']['sha256'] in [post.sha(folder/f) for f in ('reference.mkv','preview.mp4')],
+            'Post belongs to another edit')
+    return cuts,hashes
+
+
 def measurements(events, fps, frames):
     """A measured sample is offset from first picture, not from each clip start."""
     require(fps in (24,30),'Expected 24/30 fps')
@@ -67,16 +159,24 @@ def measurements(events, fps, frames):
         text(event.get('name'),f'event {i}')
         text(event.get('observation'),f'event {i} listening evidence')
         by_third.add(f*3//frames)
-        delta = n-f*stride
+        offset = event.get('creative_offset_samples',0)
+        require(type(offset) is int, 'Creative offset must be an integer')
+        if offset:
+            text(event.get('offset_reason'),'creative offset reason')
+        expected = integer(f*stride+offset,'expected sample',0,frames*stride-1)
+        delta = n-expected
         require(abs(delta)<=stride, f"{event['name']} F{f}: drift {delta} samples")
         checked.append(dict(name=event['name'],frame=f,measured_sample=n,
-                            expected_sample=f*stride,drift_samples=delta,drift_frames=delta/stride))
+                            track=event.get('track'),event_id=event.get('event_id'),
+                            picture_sample=f*stride,creative_offset_samples=offset,
+                            offset_reason=event.get('offset_reason',''),expected_sample=expected,
+                            drift_samples=delta,drift_frames=delta/stride))
     require(by_third=={0,1,2},'Pending sync: measure beginning, middle and end')
     return checked
 
 
-def signoff(plan, report, audio, technical):
-    """Check human observations separately from machine checks."""
+def signoff(plan, report, audio, technical, cuts=None):
+    """Check listening metadata. Actual delivery verification also reopens the files and passes cuts."""
     require(technical['true_peak_dbtp'] is not None and technical['integrated_lufs'] is not None,
             'Silent audio cannot prove sync')
     require(technical['true_peak_dbtp'] < 0,'True peak must be below 0 dBTP')
@@ -92,8 +192,11 @@ def signoff(plan, report, audio, technical):
     if plan.get('captions'):
         text(audio.get('caption_review'),'caption review')
     events = audio.get('events')
+    linked = cuts is not None or 'picture_events' in audio or 'input' in report or any(
+        'event_id' in e for e in plan.get('events',[]))
+    planned_events = link_measurements(plan,cuts,audio,technical) if linked else plan.get('events',[])
     drift = measurements(events,technical['fps'],technical['frames'])
-    for planned in plan.get('events',[]):
+    for planned in planned_events:
         frame = integer(planned.get('frame'),'planned frame',0,technical['frames']-1)
         track = planned.get('track')
         if track is None:
@@ -110,6 +213,10 @@ def signoff(plan, report, audio, technical):
         i = row['track']
         require(note.get('track')==i, f'Wrong track {i}')
         text(note.get('listening'), f'track {i} observation')
+        if linked and row['kind']=='ambience':
+            text(note.get('transition'),f'track {i} ambient continuity')
+        if linked and row['kind']=='foley':
+            text(note.get('weight'),f'track {i} impact and level')
         if row['kind']=='dialogue':
             text(note.get('speaker_and_clarity'),f'track {i} speaker, interruptions and clarity')
             if row['mouth_visible']:
@@ -120,10 +227,16 @@ def signoff(plan, report, audio, technical):
     for x in events:
         row = rows[integer(x.get('track'),'observed track',1,len(rows))-1]
         require(row['start']<=x['frame']<row['end'], f"{x['name']} falls outside its track")
+    if linked:
+        stride = 48000//technical['fps']
+        for check in drift:
+            row = rows[check['track']-1]
+            require(all(row['start']*stride<=check[k]<row['end']*stride
+                        for k in ('measured_sample','expected_sample')),'Sample outside assigned track')
     return drift
 
 
-def verify(file, base, plan, report, audio):
+def verify(file, base, plan, report, audio, cuts=None):
     require(isinstance(audio,dict),'Audio evidence required')
     expected = 'subtitled' if plan.get('burn') else 'silent'
     require(report.get('av_picture')==expected and post.sha(base)==report[expected]['sha256'],
@@ -131,8 +244,11 @@ def verify(file, base, plan, report, audio):
     require(post.sha(file)==report['av']['sha256'], 'Changed audio/video file')
     data = post.check(file,av=True,reference=base,expected=report['input'],
                       target=plan.get('reference_lufs',-16))
-    drift = signoff(plan,report,audio,data)
+    drift = signoff(plan,report,audio,data,cuts)
+    require(cuts is not None,'Supply the reviewed edit')
+    verify_signal(file,report['audio_inputs'],drift)
     return dict(receipt_sha256=key(audio),tracks_sha256=key(report['audio_inputs']),
+                cut_key=key(cuts),picture_events_sha256=key(audio['picture_events']),
                 actor=audio['actor'],checks=drift,integrated_lufs=data['integrated_lufs'],
                 true_peak_dbtp=data['true_peak_dbtp'],loudness_warning=data['loudness_warning'])
 
@@ -151,7 +267,7 @@ def waveform(file, samples_per_pixel):
     return dict(sample_rate=48000, samples=len(pcm)//2, samples_per_pixel=samples_per_pixel, peaks=peaks)
 
 
-def prepare(directory, out):
+def prepare(directory, out, edit=None, projection=None):
     """Generate a local listening page and an intentionally incomplete review form."""
     d, out = Path(directory).resolve(), Path(out).resolve()
     plan = post.load(d/'post.json')
@@ -177,17 +293,36 @@ def prepare(directory, out):
         warnings.append('数字静音，仅能测试封装，不能证明实际同步。')
     if tech['loudness_warning']:
         warnings.append('响度偏离参考值超过 2 LU，需复听并记录。')
+    require((edit is None)==(projection is None),'Provide both --edit and --events')
+    notes = []
+    if edit is not None:
+        from h3notes import sound_draft
+        cuts,hashes = checked_edit(Path(edit),report)
+        cues = event_sheet(plan,cuts,projection)
+        for cue in cues:
+            if cue['frame'] is None:
+                warnings.append(cue['event_id']+' 尚无唯一可见的已核实触点，不能签收。')
+            else:
+                notes.append(sound_draft(cuts,hashes,projection,cue['event_id'],cue['track']))
+    else:
+        warnings.append('缺少剪辑或动作证据，仅显示计划搜索帧。')
+        cues = [dict(search_frame=e.get('frame'),name=e.get('name'),track=e.get('track'),
+                     event_id=e.get('event_id'),status='planned',frame=None) for e in plan.get('events',[])]
     forms = []
     for i,track in enumerate(tracks,1):
         note = dict(track=i,listening='')
         if track['kind']=='dialogue':
             note.update(speaker_and_clarity='',lip_sync='')
+        if track['kind']=='ambience':
+            note.update(transition='')
+        if track['kind']=='foley':
+            note.update(weight='')
         forms.append(note)
     draft = dict(binding(plan,report),decision='pending',listened_to_final_file=False,
                  actor='',evidence='',authorization_review='',mix_review='',caption_review='',
                  loudness_review='',track_reviews=forms,
-                 events=[dict(frame=e['frame'],name=e['name'],track=e.get('track'),
-                              measured_sample=None,observation='') for e in plan.get('events',[])])
+                 source_kind='pending',picture_events=projection,
+                 events=[dict(cue,measured_sample=None,observation='') for cue in cues])
     origin = {x['codec_type']: float(x.get('start_time',0)) for x in post.streams(file)}
     offset = round(48000*(origin['audio']-origin['video']))
     env = waveform(file,max(1,round(48000*tech['frames']/tech['fps']/1800)))
@@ -219,6 +354,7 @@ document.getElementById('pos').textContent='约 F'+Math.floor(n*@FPS@/48000)+' �
     out.mkdir()
     post.save(out/'review-draft.json',draft)
     post.save(out/'waveform.json',env)
+    post.save(out/'notes-draft.json',notes)
     (out/'index.html').write_text(html+panels+'</html>',encoding='utf8')
     return dict(status='pending',warnings=warnings,review=str(out/'index.html'))
 
@@ -226,18 +362,28 @@ document.getElementById('pos').textContent='约 F'+Math.floor(n*@FPS@/48000)+' �
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('directory',type=Path)
+    p.add_argument('--edit',type=Path)
+    p.add_argument('--events',type=Path)
     choice=p.add_mutually_exclusive_group(required=True)
     choice.add_argument('--out',type=Path)
     choice.add_argument('--verify',type=Path)
+    choice.add_argument('--sheet',type=Path,help='Export search points even before obtaining audio')
     a=p.parse_args()
-    if a.out:
-        result=prepare(a.directory,a.out)
+    if a.sheet:
+        require(a.edit is not None and a.events is not None,'Provide the edit and event evidence')
+        cuts,_=checked_edit(a.edit,post.load(a.directory/'post-report.json'))
+        sheet=review_sheet(post.load(a.directory/'post.json'),cuts,post.load(a.events))
+        post.save(a.sheet,sheet)
+        result=dict(sheet=str(a.sheet),listening_status=sheet['listening_status'])
+    elif a.out:
+        result=prepare(a.directory,a.out,a.edit,post.load(a.events) if a.events else None)
     else:
         d=a.directory
         plan=post.load(d/'post.json')
         report=post.load(d/'post-report.json')
         base=d/('subtitled.mp4' if plan.get('burn') else 'silent.mp4')
-        result=verify(d/'av_candidate.mp4',base,plan,report,post.load(a.verify))
+        require(a.edit is not None and not a.events,'Specify --edit. The review already contains event evidence')
+        result=verify(d/'av_candidate.mp4',base,plan,report,post.load(a.verify),checked_edit(a.edit,report)[0])
     print(json.dumps(result,ensure_ascii=False,indent=2))
 
 

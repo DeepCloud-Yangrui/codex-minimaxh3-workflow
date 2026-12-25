@@ -88,11 +88,15 @@ def sync_audit(events, fps, frames):
     for i, e in enumerate(events, 1):
         f = integer(e["frame"], f"sync event {i}", 0, frames - 1)
         samples = integer(e["measured_sample"], "measured_sample")
-        delta = Fraction(samples * fps, 48000) - f
+        offset = e.get("creative_offset_samples",0)
+        require(type(offset) is int and (not offset or isinstance(e.get("offset_reason"),str)
+                                        and e["offset_reason"].strip()), "Creative offset needs a reason")
+        delta = Fraction((samples-offset) * fps, 48000) - f
         require(abs(delta) <= 1, f"sync event {i}: drift {float(delta):.3f} frames")
         thirds.add(3 * f // frames)
         checks.append({"frame": f, "drift_frames": float(delta)})
-    return {"status": "checked" if thirds == {0, 1, 2} else "pending", "checks": checks}
+    return {"status": "checked" if thirds == {0, 1, 2} else "pending",
+            "listening_status": "unverified", "checks": checks}
 
 
 def check(movie, *, av=False, expected=None, reference=None, events=None, target=-16):
@@ -345,6 +349,22 @@ def mix(silent, take, ready, count, fps):
        "-c:v", "copy", "-c:a", "aac", "-ar", 48000, "-ac", 2, "-b:a", "192k", take)
 
 
+def activity(path, chain):
+    """Ranges of nonzero samples in the positioned stem. Never infer which sound was heard."""
+    raw,_ = ff(*source(path), "-vn", "-af", chain, "-ar", "48000", "-ac", "2", "-f", "s16le", "-")
+    windows = []
+    for left in range(0,len(raw),4*240):
+        part = raw[left:left+4*240]
+        if part == bytes(len(part)):
+            continue
+        a,b = left//4, (left+len(part))//4
+        if windows and windows[-1][1]==a:
+            windows[-1][1] = b
+        else:
+            windows.append([a,b])
+    return windows
+
+
 def render(movie, planfile, out):
     path, planfile = local(movie), local(planfile)
     plan = load(planfile)
@@ -399,7 +419,11 @@ def render(movie, planfile, out):
         candidate = out/"av_candidate.mp4"
         data['av_picture'] = 'subtitled' if plan.get('burn') and plan.get('captions') else 'silent'
         source_picture = burned if data['av_picture']=='subtitled' else silent
+        for audio_path,chain,entry in ready:
+            entry["active_windows"] = activity(audio_path,chain)
+            require(sha(audio_path)==entry["sha256"],"Changed stem while checking audio")
         mix(source_picture, candidate, ready, n, fps)
+        require(all(sha(p)==r["sha256"] for p,_,r in ready), "Changed stem while mixing")
         data["av"] = check(candidate, av=True, reference=source_picture, expected=picture,
                            target=plan.get("reference_lufs", -16))
         data["audio_status"] = data["av"]["sync"]["status"]
@@ -409,19 +433,37 @@ def render(movie, planfile, out):
     return data
 
 
-def affected(plan, first, delta):
+def affected(plan, first, delta, fps=None):
     integer(first, "from frame")
     require(type(delta) is int and delta != 0, "Need a nonzero integer frame delta")
     result = []
-    for key in ("captions", "tracks", "grades", "face_boxes"):
-        for i, item in enumerate(plan.get(key, []), 1):
-            if item["end"] > first:
-                result.append({"group": key, "line": i, "delta": delta,
-                               "action": "resize/review" if item["start"] < first else "shift/review"})
-    for key in ("cuts", "events"):
-        for i, item in enumerate(plan.get(key, []), 1):
-            if (item["frame"] if isinstance(item, dict) else item) >= first:
-                result.append({"group": key, "line": i, "delta": delta, "action": "shift/review"})
+    fps = fps if fps is not None else plan.get("fps")
+    require(fps is None or type(fps) is int and fps in (24,30),"Expected 24/30 fps")
+    left = first+min(delta,0)
+    require(left>=0,"Deletion begins before the picture")
+    for group in ("captions","tracks","grades","face_boxes","cuts","events"):
+        for i,item in enumerate(plan.get(group,[]),1):
+            point = group in ("cuts","events")
+            if point:
+                a = item["frame"] if isinstance(item,dict) else item
+                b = a+1
+            else:
+                a,b = item["start"],item["end"]
+            if b<=left:
+                continue
+            slide = a>=first
+            row = dict(group=group,line=i,delta=delta,action="shift/review" if slide else "resize/review",
+                       old=a if point else [a,b],proposed=None)
+            if slide:
+                row["proposed"] = a+delta if point else [a+delta,b+delta]
+                if fps:
+                    row.update(shift_seconds=delta/fps,shift_samples=delta*48000//fps)
+            elif a>=left and b<=first:
+                row["action"] = "removed/review"
+            if group=="events" and isinstance(item,dict):
+                row["event_id"] = item.get("event_id")
+                row["track"] = item.get("track")
+            result.append(row)
     return result
 
 
@@ -442,6 +484,7 @@ def main():
     diff.add_argument("plan")
     diff.add_argument("--from-frame", type=int, required=True)
     diff.add_argument("--delta", type=int, required=True)
+    diff.add_argument("--fps", type=int, choices=(24,30))
     args = parser.parse_args()
     if args.cmd == "check":
         require(not args.events or args.av, "Use --av with sync events")
@@ -450,7 +493,7 @@ def main():
     elif args.cmd == "render":
         data = render(args.movie, args.plan, args.out)
     else:
-        data = affected(load(args.plan), args.from_frame, args.delta)
+        data = affected(load(args.plan), args.from_frame, args.delta, args.fps)
     print(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
 
 

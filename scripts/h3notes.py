@@ -83,6 +83,17 @@ def evidence(cuts, hashes, frame):
     return [frame, row['shot'], row['take'], row['source_frame'], hashes[i]]
 
 
+def sound_draft(cuts, hashes, projection, event_id, track):
+    """An empty review draft, never a receipt or an automatic decision."""
+    from h3events import verified_frame
+    frame = verified_frame(cuts,projection,event_id)
+    record = next(r for r in projection['records'] if r['event_id']==event_id)
+    must(type(track) is int and track>0, 'Track required')
+    return dict(id=uuid.uuid4().hex,part='声音',status='pending',severity='',note='',
+                evidence=evidence(cuts,hashes,frame),sound=dict(track=track,event_id=event_id,
+                cut_key=key(cuts),record=record))
+
+
 def _validate_note(note, cuts, hashes):
     must(isinstance(note,dict) and isinstance(note.get('id'),str) and
          re.fullmatch('[a-zA-Z0-9_-]{1,96}',note['id']), 'Issue ID required')
@@ -93,6 +104,14 @@ def _validate_note(note, cuts, hashes):
     ev = note.get('evidence')
     must(isinstance(ev,list) and len(ev)==5 and ev == evidence(cuts,hashes,ev[0]),
          'Wrong frame, source or picture digest')
+    if 'sound' in note:
+        from h3events import project_events, verified_frame
+        link = note['sound']
+        must(isinstance(link,dict) and link.get('cut_key')==key(cuts) and
+             type(link.get('track')) is int and link['track']>0 and isinstance(link.get('record'),dict),
+             'Sound note needs its original edit and track')
+        projection = project_events(cuts,[link['record']])
+        must(verified_frame(cuts,projection,link.get('event_id'))==ev[0], 'Sound note frame changed')
     row = cuts['frames'][ev[0]-cuts['start']]
     return row['source_sha256']
 
@@ -158,6 +177,11 @@ def status(folder, ledger):
         item['suggested_frames'] = [
             f['frame'] for f in cuts['frames']
             if f['source_sha256']==item['source'] and f['source_frame']==item['evidence'][3]]
+        if item.get('sound'):
+            from h3events import project_events
+            projected = project_events(cuts,[item['sound']['record']])['events'][0]
+            item['suggested_frames'] = projected['positions']
+            item['visibility'] = projected['status']
     return dict(sessions=sessions, receipts=list(returned), issues=issues,
                 pending=pending(cuts,ledger,version)[0])
 

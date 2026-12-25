@@ -28,8 +28,8 @@ python -B scripts/h3post.py check .\post01\silent.mp4
     {"start": 38, "end": 72, "text": "出发。"}
   ],
   "face_boxes": [{"start": 3, "end": 26, "xyxy": [240, 40, 500, 228]}],
-  "tracks": [{"kind": "dialogue", "start": 3, "end": 26}],
-  "events": [{"frame": 38, "name": "落脚"}]
+  "tracks": [{"kind": "dialogue", "start": 3, "end": 26}, {"kind": "foley", "start": 38, "end": 54}],
+  "events": [{"frame": 38, "name": "落脚", "event_id": "step", "track": 2}]
 }
 ```
 
@@ -53,9 +53,9 @@ python -B scripts/h3post.py check .\post01\silent.mp4
 ```powershell
 python -B scripts/h3post.py check .\post01\av_candidate.mp4 --av --reference .\post01\silent.mp4 --target -16
 python -B scripts/h3post.py check .\post01\av_candidate.mp4 --av --reference .\post01\silent.mp4 --events .\observed.json
-python -B scripts/h3post.py affected .\plan.json --from-frame 38 --delta 6
+python -B scripts/h3post.py affected .\plan.json --from-frame 38 --delta 6 --fps 24
 ```
 
-音画检查要求一路画面、一路双声道音频，时长和起点差异各不超过一帧，真峰值达到 0 dBTP 即阻止通过。参考响度默认 −16 LUFS，偏差超过 2 LU 提醒人工复核。观察记录 observed.json 应包含本次音画候选的 sha256 和 events 数组。每项填写画面的 frame 与人工实测的 measured_sample，后者相对于首帧、以 48 kHz 采样计。偏差超过一帧拒收，开头、中段、结尾三个区间均有观察值才记录 checked。静音传输测试不能证明有声事件同步，真实可听素材缺失时继续标记未验证。
+音画检查要求一路画面、一路双声道音频，时长和起点差异各不超过一帧，真峰值达到 0 dBTP 即阻止通过。参考响度默认 −16 LUFS，偏差超过 2 LU 提醒人工复核。观察记录 observed.json 应包含本次音画候选的 sha256 和 events 数组。每项填写画面的 frame 与人工实测的 measured_sample，后者相对于首帧、以 48 kHz 采样计。偏差超过一帧拒收，开头、中段、结尾三个区间均有观察值才记录 checked。该状态仅说明数值检查通过，听审仍按[有声版逐段听审](sound.md)核对画面事件、轨号和最终文件。静音传输测试不能证明有声事件同步，真实可听素材缺失时继续标记未验证。
 
-affected 只展示从指定帧起长度变化会影响哪些字幕、音轨、同步点、调色和人脸框，不自动挪动任何素材。恢复旧版时使用旧计划和对应摘要的母版，选择新输出目录。
+affected 列出长度变化影响的字幕、音轨、同步点、调色和人脸框，不自动挪动素材。正数在指定帧之前插入，负数移除该帧之前的若干帧。前段不列出，后段给出新位置，跨界或移除的项目保留待核。指定帧率后同时列出秒数和样点差。恢复旧版时使用旧计划和对应摘要的母版，选择新输出目录。

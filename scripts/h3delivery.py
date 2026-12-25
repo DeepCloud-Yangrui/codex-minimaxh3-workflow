@@ -64,7 +64,7 @@ def inspect(folder, ledger, root, directory, kinds, audio=None):
                         'Wrong picture used for sound')
                 require(audio and not report['missing_tracks'], 'Sound review missing')
                 import h3sound
-                item['sound'] = h3sound.verify(file,base,plan,report,audio)
+                item['sound'] = h3sound.verify(file,base,plan,report,audio,cuts)
             else:
                 post.check(file, expected=picture)
             post.ff(*post.source(file),'-map','0','-f','null','-')
