@@ -150,6 +150,7 @@ p{color:#cdd}.warn{color:#fc9}@media(max-width:700px){main{display:block}section
 <p>左右键逐帧。选择切点循环查看前后六帧。浏览器预览有解码误差，精确证据请核对无损片。</p>
 <input id="where" placeholder="部位"><select id="level"><option>阻断</option><option>建议</option></select>
 <input id="issue" placeholder="问题及修改建议"><button id="save">记录本帧</button><button id="download">导出批注</button>
+<p class="warn">批注只在本页暂存。刷新或关闭前请先导出批注文件。</p>
 <pre id="notes"></pre><script>
 const data=@@, v=[...document.querySelectorAll('video')], p=[...document.querySelectorAll('section p')];
 const el=id=>document.getElementById(id), bar=el('bar'), cut=el('cut'),fps=data[0].fps, rows=data[0].rows, n=rows.length, mem=[];
@@ -169,7 +170,8 @@ bar.oninput=()=>{run=false;show(+bar.value)};el('prev').onclick=()=>step(-1);el(
 el('play').onclick=()=>{run=!run;if(run)resume(i>=start&&i<end?i:start);else show(i)};
 el('speed').onchange=()=>v.forEach(x=>x.playbackRate=+el('speed').value);
 cut.onchange=()=>{run=false;let j=+cut.value;start=j<0?0:Math.max(0,j-6);end=j<0?n:Math.min(n,j+6);show(start)};
-document.onkeydown=e=>{if(e.target===document.body&&e.key.startsWith('Arrow'))step(e.key==='ArrowLeft'?-1:1)};
+document.onkeydown=e=>{if(e.target.closest('input,select,textarea,[contenteditable]')||!['ArrowLeft','ArrowRight'].includes(e.key))return;
+e.preventDefault();step(e.key==='ArrowLeft'?-1:1)};
 el('save').onclick=()=>{step(0);if(!el('issue').value.trim())return;
 mem.push({project:data[1].project,edit:data[1].edit,evidence:data[1].rows[i],part:el('where').value,severity:el('level').value,
 note:el('issue').value,status:'pending'});el('notes').textContent=mem.map(x=>'F'+x.evidence[0]+' '+x.note).join('\\n');el('issue').value=''};
