@@ -53,3 +53,32 @@ python -B scripts/h3plan.py preview D:\work\tea board.json --out D:\review\tea02
 - 退出码与连续性工具一致。完整的预演仍可包含需修订的镜头。先看 issues，再按原图与参考证据人工判断。脚本只核对结构化记录，不能直接理解自由文本、识别影像中的人物或自动评定表演。
 
 在 scripts 目录运行 `python -B -m unittest test_h3plan -v`。媒体工具缺失时渲染测试会标为跳过，不能作为渲染通过的依据。
+
+## 从分镜生成可校验的单镜任务
+
+先按上文预演并核对原始 board.json。旧 schedule.json 只有路线，缺少动作提示、取帧关系和可执行输入。新步骤读取原分镜。它只做本地编译，不连接服务器、不生成内容、不授权影片发布。所有输入文件都放在项目目录下。以下拍摄单 shoot.json 对应上文的 S001 样例。
+
+```json
+{
+  "project_id":"Tea",
+  "sequence_id":"Q01",
+  "shots":{
+    "S001":{"take_id":"T01","attempt_id":"V01","purpose":"primary",
+            "width":896,"height":384,"video_seed":219,"constraints":"保持杯子颜色不变"}
+  }
+}
+```
+
+```powershell
+$root = "D:\work\tea"
+python -B scripts/h3compile.py $root board.json --spec shoot.json --out "$root\draft01"
+# 审阅 draft01/schedule.json。手动把 review.json 内实际确认的镜号和指纹复制到项目下 decisions.json。
+python -B scripts/h3compile.py $root board.json --spec shoot.json --confirm decisions.json --out "$root\ready01"
+python -B scripts/studio.py validate "$root\ready01\S001.json"
+```
+
+- 第一次运行有待确认项时返回 2。schedule.json 中 confirm 表示待确认，missing 表示缺料或校验错误，waiting 表示等上游，ready 表示可单独校验。只有 ready 写出独立镜头 JSON。全部就绪时返回 0。先看 draft、video_prompt、compiled_prompt 以及 references 中的用途和实际输入摘要。分镜叙事有缺项时先补全，拍摄单可用 video_prompt 显式替换自动草稿。review.json 是供核对的指纹清单，不是批准记录。人工确认文件的内容形如 `{"S001":"核对后的完整指纹"}`。只保留确认过的镜头，旧任务开拍前会再读取原项目复核。
+- 拍摄单每镜指定独立的 take_id 和 attempt_id。编号、purpose、retry_of 规则见[复盘说明](stats.md)。项目成片按 24 或 30 fps，H3 底片为 24 fps，gen_frames 应符合 39 到 345 内的 17k+5。默认按时间从底片第一帧往下取，编辑帧 i 对应 `floor(i * 24 / fps)`。可指定 source_in 偏移或 map 完整源帧数组。映射越界须调整，不能偷偷补帧。timing.events 带对应底片帧号。
+- 原有 image_prompt、inputs、locked 规则沿用。分镜 refs 里的每项需在拍摄单 bindings 中明确用途，单纯场记对照可在原分镜引用上写 audit_only 为 true。每条绑定填写 asset_id、version、parts、slot，例如 `{"asset_id":"cup","version":"v1","parts":["杯身"],"slot":"ref2va","rule":"保持蓝色，忽略背景"}`。slot 可用 first、last、reference、guide 或 ref2va。guide 需加 frame_idx，ref2va 需写 rule，角色用途来自资产 role。资产需注明来源，status 为 usable，parts 属于 allowed，exclude 中不得禁止送入模型。可在资产记录加 allowed_uses 限定 slot。只有显式绑定的素材才允许使用已登记资产。多参考与首尾帧互斥，引用编号按传入顺序重建。视频参考 events 是从零算的底片索引，截断需 allow_truncate 为 true，超出有效段的事件始终拒绝。
+- requires 和 establishes 只描述叙事，单独列出的 depends_on 才代表硬依赖。continue_from 只能接紧邻上一镜，由已选底片的实际末帧充当首图。本镜不能同时要求新画首图。先核对上游，执行、取回并选版后，在拍摄单顶层 selected 下按镜号登记，再编译。每条必须写已确认的 fingerprint、take_id、approved 为 true、evidence、movie、movie_sha256。续拍另加 path、sha256，指向真实 QA 输出的 end.png。保持路径相对项目根目录。程序会解码已选底片，逐像素核对最后一帧。普通生产依赖只需已选底片，不要求上游末帧。
+- 确认过的下游任务绑定上游指纹、底片和选版证据。上游更换或撤销后，下游旧 JSON 即使还在也不能直接通过 studio.py validate。请重新编译并核对变更项。独立镜头不因无关候选调整而失效。所有输出另开目录，旧分镜、素材、决定和底片继续保留。

@@ -105,7 +105,7 @@ def batches(routes):
     return groups, [k for k in routes if k not in done]
 
 
-def analyze(root, data):
+def analyze(root, data, *, route_fn=route):
     shots = data["shots"]
     for shot in shots:
         if "edit_frames" not in shot and {"start", "end"} <= shot.keys():
@@ -157,7 +157,7 @@ def analyze(root, data):
         if proposed is not None and (type(proposed) is not int or not 39 <= proposed <= 345 or (proposed-5)%17):
             issue("error", "本地 FL 计划生成长度应为 39 到 345 内的 17k+5 帧")
         try:
-            report["routes"][key] = route(root, shot, previous)
+            report["routes"][key] = route_fn(root, shot, previous)
         except (ValueError, FileNotFoundError) as exc:
             issue("error", str(exc))
         previous[key] = shot
