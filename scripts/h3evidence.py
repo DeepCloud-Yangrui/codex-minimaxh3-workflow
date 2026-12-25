@@ -314,6 +314,18 @@ a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'applica
 show(0)</script></html>"""
 
 
+def compare_marks(raw, marked, labels):
+    """Compare sampling without altering or replacing the original alerts."""
+    from h3lock import key
+    must([row['sha256'] for row in raw['rows']]==[row['sha256'] for row in marked['rows']],
+         'Changed input frames')
+    before=key(raw)
+    result=dict(automatic=evaluate(raw,labels), assisted=evaluate(marked,labels), raw_digest=before,
+                marked_digest=key(marked), default_enabled=False)
+    must(key(raw)==before,'Raw evidence changed')
+    return result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)

@@ -66,6 +66,9 @@ def check(t, item, note, cut):
         status,message=trial(t["action"], note, t["frames"])
         if status!="pass":
             return status,message
+    if t.get("requires_action_review"):
+        from h3actionreview import verify_trial
+        return verify_trial(t,item,note,selected)
     return "pass", note["reason"]
 
 

@@ -236,5 +236,13 @@ def main():
             save(args.out/"impact.json",impact)
 
 
+def shot_frames(cuts, shot):
+    """A phase window is relative to one contiguous narrative shot, even across internal edits."""
+    selected=[r for r in edit.validate(cuts)['frames'] if r['shot']==shot]
+    must(selected and selected[-1]['frame']-selected[0]['frame']+1==len(selected),
+         'Missing or disjoint narrative shot '+shot)
+    return selected
+
+
 if __name__=="__main__":
     main()

@@ -278,7 +278,9 @@ def grade(lock, folder, answers):
                          and p["start"] <= c["start"] and c["end"] <= p["end"] for p in probes),
                      "window outside trial")
     result = score(answers, reviewed)
-    independent = bool(lock["excluded"]) and all(c["held_out_real"] for c in lock["clips"].values())
+    # Historical locks remain readable. Only the strict split and frozen-run checks in
+    # h3holdout.grade_blind can recommend a new detector for human review.
+    independent = False
     # A lost trace is not affirmative evidence of a correct normal prediction.
     unresolved = any(r["unknown"] and not r["problem"] for r in result["cases"])
     result.update(mode="assisted", eligible_for_review=independent and

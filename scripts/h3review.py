@@ -290,6 +290,33 @@ def preview_gaps(report):
             for p in report if p["visible"] < p["minimum"]]
 
 
+def action_page(reports, path):
+    from html import escape
+    names={'pass':'有证据','fail':'存在冲突','pending':'待核','omitted':'已批准省略'}
+    columns=('action','seam','quality','space','story','length')
+    body = ['<!doctype html><html lang="zh"><meta charset="UTF-8"><title>逐镜复核</title>',
+            '<style>body{max-width:1100px;margin:3rem auto;font:16px/1.7 "Microsoft YaHei",sans-serif;',
+            'color:#15324b}table{width:100%;border-collapse:collapse}td,th{padding:.6em;text-align:left;',
+            'border-bottom:1px solid #c4d8e4}th{background:#15324b;color:white}tr:nth-child(even){background:#eff5fa}',
+            '.pending{color:#9a5510}.fail{color:#a1131b}.pass{color:#166447}small{display:block}</style>',
+            '<h1>逐镜复核</h1><p>按实际选帧核对。动作和接缝分列，技术结论不代表内容签收。</p>',
+            '<table><tr><th>镜号与画面范围</th><th>动作</th><th>接缝</th><th>画质</th>',
+            '<th>空间</th><th>叙事</th><th>时长</th><th>依据和缺口</th></tr>']
+    for report in reports:
+        note=report['checks'].get('reason','')
+        body.append('<tr><td>'+escape(report['shot_id'])+f'<small>F{report["start"]}–{report["end"]-1}</small></td>')
+        for column in columns:
+            state=report['tracks'][column]
+            body.append(f'<td class="{state}">{names[state]}</td>')
+        body.append('<td>'+escape(note))
+        for step in report['profiles']:
+            indices=', '.join('F'+str(i['frame']) for i in step['samples'])
+            body.append('<small>'+escape(step['id']+' · '+names[step['status']]+' · '+indices)+'</small>')
+        body.append('</td></tr>')
+    with Path(path).open('x',encoding='utf8') as f:
+        f.write(''.join(body)+'</table></html>')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('action',choices=['page','status','record','release','restore','diff','confirm',
