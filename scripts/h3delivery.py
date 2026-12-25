@@ -132,5 +132,17 @@ def main():
         print(decision(*args,a.actor,a.evidence,audio,a.action=='withdraw'))
 
 
+def recut_requirements(old, new, before, after):
+    """The old receipt remains immutable. New evidence binds the edit, stems and actual master."""
+    from h3lock import key
+    def evidence(cuts, data):
+        return dict(cut=key(cuts),master=data.get('master_sha256'),stems=key(data.get('stems',[])),
+                    plan=key(data.get('plan',{})),revision=data.get('revision'))
+    a,b=evidence(old,before),evidence(new,after)
+    changed=[name for name in a if a[name]!=b[name]]
+    return dict(before=a,after=b,changed=changed,missing_master=not bool(b['master']),
+                inherit_signoff=False,audio_ready=False,require_new_signoff=bool(changed))
+
+
 if __name__=='__main__':
     main()

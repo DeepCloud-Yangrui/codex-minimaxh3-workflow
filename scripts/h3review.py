@@ -317,6 +317,28 @@ def action_page(reports, path):
         f.write(''.join(body)+'</table></html>')
 
 
+def recut_page(report, path):
+    from html import escape
+    f = escape
+    html=['<!doctype html><html lang="zh"><meta charset="utf-8"><title>剪辑方案对照</title>',
+          '<style>body{max-width:900px;margin:2rem auto;font:16px/1.7 "Microsoft YaHei",sans-serif;',
+          'color:#142f40}h2{color:#14695d}td,th{padding:.7em;border-bottom:1px solid #cee1df}',
+          'table{border-collapse:collapse;width:100%;text-align:left}th{background:#173648;color:#fff}</style>',
+          '<h1>剪辑方案对照</h1><p>原版保持不动。所有建议都要看过实际画面和声音后决定。</p>',
+          '<table><tr><th>方案</th><th>总帧</th><th>秒数</th><th>新增模型任务</th></tr>']
+    for option in report['options']:
+        html.append('<tr><td>'+f(option['label'])+'</td><td>'+str(option['frames'])+'</td><td>'+
+                    format(option['seconds'],'.3f')+'</td><td>'+f(str(option['extra_requests']))+'</td></tr>')
+    html.append('</table><h2>需要复看的变化</h2>')
+    for line in report['summary']:
+        html.append('<p>'+f(line)+'</p>')
+    for event in report['events']:
+        html.append('<p>'+f(event['event_id'])+'　'+f(str(event['before']['frames']))+' → '+
+                    f(str(event['after']['frames']))+'　'+f(event['after']['reason'] or event['after']['evidence'])+'</p>')
+    with Path(path).open('x',encoding='utf8') as stream:
+        stream.write(''.join(html)+'</html>')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('action',choices=['page','status','record','release','restore','diff','confirm',

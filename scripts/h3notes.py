@@ -229,3 +229,19 @@ def preview_legacy(folder, raw):
             state = 'missing-or-stale-evidence'
         result.append(dict(note=row, preview=state))
     return result
+
+def recut_notes(old, new, notes):
+    """List review targets without writing a decision into either ledger."""
+    from h3lock import normalized
+    def frame(cuts,n):
+        i=n-cuts['start']
+        if 0<=i<len(cuts['frames']):
+            return normalized(cuts['frames'][i])
+    items=[]
+    for note in notes:
+        n=note['frame']
+        must(type(n) is int and frame(old,n) is not None,'Unknown original note frame')
+        keep=frame(old,n)==frame(new,n)
+        items.append(dict(id=note['id'],frame=n,source_unchanged=keep,
+                          action='check binding' if keep else 'reopen', approved=False))
+    return items

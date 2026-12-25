@@ -497,6 +497,13 @@ def main():
     print(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
 
 
+def sample_window(start, stop, fps):
+    """Translate a visible interval into 48 kHz samples. Round each endpoint once."""
+    require(type(fps) is int and fps in (24,30) and type(start) is int and type(stop) is int
+            and 0 <= start < stop, 'Expected a nonempty frame interval')
+    return [round(Fraction(n*48000, fps)) for n in (start,stop)]
+
+
 if __name__ == "__main__":
     try:
         main()

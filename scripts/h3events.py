@@ -244,5 +244,37 @@ def shot_frames(cuts, shot):
     return selected
 
 
+def review_windows(cuts, records):
+    """A complete contiguous interval can be a search range but never an inferred exact point."""
+    from h3post import sample_window
+    report = project_events(cuts,records)
+    result = []
+    for item in report['events']:
+        hits = item['matches']
+        positions = item['positions']
+        sources = [r['source_frame'] for r in hits]
+        start = cuts['start']
+        selected = [cuts['frames'][n-start] for n in positions]
+        reason = None
+        if not hits or item['visibility']!='visible':
+            reason=item['visibility']
+        elif (len(sources) != item['end']-item['start']
+              or any(value != item['start']+i for i,value in enumerate(sources))):
+            reason='missing, repeated or retimed source'
+        elif positions != list(range(positions[0],positions[0]+len(positions))) or len({
+                (r['source'], r.get('clip_id')) for r in selected})!=1:
+            reason='crossed a splice'
+        elif any(r['source_fps'] != cuts['fps'] for r in selected):
+            reason='different source rate'
+        window = [positions[0],positions[-1]+1] if reason is None else None
+        samples = (sample_window(window[0]-start,window[1]-start,cuts['fps']) if window else None)
+        exact = positions[0] if window and item['status']=='verified' else None
+        result.append(dict(event_id=item['event_id'], role=item.get('role'), stage=item['stage'],
+                           status=item['status'], frames=window, samples=samples, exact=exact,
+                           source=[item['start'],item['end']], reason=reason, positions=positions,
+                           evidence=item['evidence'], actor=item.get('actor')))
+    return result
+
+
 if __name__=="__main__":
     main()

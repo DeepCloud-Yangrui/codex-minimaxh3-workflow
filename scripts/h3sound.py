@@ -91,6 +91,9 @@ def event_sheet(plan, cuts, projection):
         ref = mapped.get(uid)
         require(ref is not None,'Missing picture event '+uid)
         actual = None
+        if 'role' in ref or 'role' in entry:
+            require(isinstance(ref.get('role'),str) and ref['role'].strip()
+                    and ref['role']==entry.get('role'), 'Incorrect action role '+uid)
         if ref['status']=='verified':
             actual = verified_frame(cuts,projection,uid)-cuts['start']
         offset = entry.get('creative_offset_samples',0)
@@ -385,6 +388,29 @@ def main():
         require(a.edit is not None and not a.events,'Specify --edit. The review already contains event evidence')
         result=verify(d/'av_candidate.mp4',base,plan,report,post.load(a.verify),checked_edit(a.edit,report)[0])
     print(json.dumps(result,ensure_ascii=False,indent=2))
+
+
+def listening_gaps(dialogue, observations):
+    """Checklist only. File verification, rights and actual human signoff are still required."""
+    missing=[]
+    if len(dialogue)!=2:
+        missing.append('two dialogue lines')
+    for i,line in enumerate(dialogue,1):
+        if line.get('authorized') is not True or not all(
+                isinstance(line.get(k),str) and line[k].strip() for k in
+                ('source','license','rights_scope','text','actor','lip_review','clarity','level_change',
+                 'stem_sha256','master_sha256','final_listening')):
+            missing.append('line '+str(i))
+    if len({d.get('master_sha256') for d in dialogue})!=1:
+        missing.append('single reviewed master')
+    if len({d.get('text') for d in dialogue})!=2:
+        missing.append('distinct lines')
+    for part in ('begin','middle','end'):
+        if not any(row.get('part')==part and row.get('heard') is True and row.get('actor')
+                   and row.get('note') and row.get('master_sha256') and dialogue
+                   and row.get('master_sha256')==dialogue[0].get('master_sha256') for row in observations):
+            missing.append(part)
+    return dict(complete=not missing, missing=missing, automatic_approval=False)
 
 
 if __name__=='__main__':
