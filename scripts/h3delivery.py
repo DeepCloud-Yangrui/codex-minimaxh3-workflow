@@ -63,7 +63,8 @@ def inspect(folder, ledger, root, directory, kinds, audio=None):
                 require(parts.get('av_picture')==key and post.sha(base)==report[key]['sha256'],
                         'Wrong picture used for sound')
                 require(audio and not report['missing_tracks'], 'Sound review missing')
-                raise ValueError('Sound review unavailable until audio verification is installed')
+                import h3sound
+                item['sound'] = h3sound.verify(file,base,plan,report,audio)
             else:
                 post.check(file, expected=picture)
             post.ff(*post.source(file),'-map','0','-f','null','-')

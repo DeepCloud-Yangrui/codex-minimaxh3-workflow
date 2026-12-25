@@ -72,6 +72,22 @@ class Delivery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Missing'):
             ship.inspect(*self.args,['av'])
 
+    def test_silent_transport_never_proves_sound(self):
+        import h3sound
+        listening = self.d/'listening'
+        response = h3sound.prepare(self.d,listening)
+        self.assertEqual(response['status'],'pending')
+        self.assertTrue((listening/'index.html').exists())
+        waveform = post.load(listening/'waveform.json')
+        self.assertTrue(waveform['samples']>0)
+        self.assertEqual(max(max(row) for row in waveform['peaks']),0)
+        audio = post.load(listening/'review-draft.json')
+        self.assertFalse(audio['listened_to_final_file'])
+        audio.update(decision='pass',listened_to_final_file=True)
+        with self.assertRaisesRegex(ValueError,'Silent'):
+            ship.inspect(*self.args,['av'],audio)
+        self.assertFalse(self.out.exists())
+
     def test_new_review_session_blocks_post(self):
         import h3notes
         ship.decision(*self.args,['silent'],'tester','observed')
