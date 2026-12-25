@@ -79,3 +79,18 @@ python -B scripts/h3ids.py old/tasks.json --map map.json --out import01 --approv
 - 每秒成片投入为全部新增任务的实际占卡秒数之和除以成片秒数，含失败、重试和只出图的任务。记录不齐就标明已知时长与覆盖数。制作等待是首条启动到最后结束的时间，不能用总和代替。零分母输出暂无数据。
 - report.md 是一页复盘。report.json 可逐条追踪候选、模型、输入摘要和选帧。前两份只留项目内。checks.md 只包含固定检查语句，不复制角色名、文件路径或私人笔记。复盘中缺少某类镜头或只用少量样本时，不据此改变默认参数。
 - test_h3stats.py 的手算样例涵盖武打、持物和表情三种分类，含 1 次失败、1 次重试、1 镜待审及并发重叠。首轮通过为 1/2，选用为 1.5/4 秒，占卡为 15/2 秒，整段实际等待为 10 秒。这是口径测试，不是模型质量实测。
+
+## 人工计时
+
+开始前指定本地人工计时库、操作人代号、取回的单批 tasks.json、任务前缀和环节。环节可选筛图、修图、审片、剪辑、返工。每段只记到一个明确的任务，跨镜改动请按镜拆分，不要重复登记整段时间。未分配到执行任务的前期工作不会计入。示例均在 scripts 运行。
+
+```powershell
+python -B h3labor.py D:/work/time.sqlite --actor editor start D:/work/pilot/tasks.json S001 审片
+python -B h3labor.py D:/work/time.sqlite --actor editor stop 1
+python -B h3labor.py D:/work/time.sqlite --actor editor correct 1 4.5 --reason "扣去离开座位的两分钟"
+python -B h3stats.py D:/work/pilot/tasks.json --labor D:/work/time.sqlite --out D:/work/check01
+```
+
+把示例 1 换成 start 返回的编号。同一操作人先停止当前计时再开启下一段。更正填该段应计的总分钟，保留每次修改前后的值及原因。按本机时钟记时，跨人并行的工作分别累计。报表复核完整任务编号和批次，须提供该工时库涉及的所有批次。已有 manual_minutes 总数的任务不能重复叠加计时库记录。
+
+逐镜表只列已结束的已知分钟，未记的环节显示暂无数据。任务覆盖数表示至少登记过一段或已填总数的任务，不保证整段制作时间都已计入。未停止计时另列。占卡累计、首末跨度、排队加总和人工时间各自独立。受管记录未登记定版或未能对应所有选帧时，正式每秒投入保留未知。项目回执、操作人和修改理由均应留在本地。

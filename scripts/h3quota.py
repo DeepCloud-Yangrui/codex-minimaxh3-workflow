@@ -52,9 +52,30 @@ def reserve_prepared(path, jobs, identities, stage, out):
     return reserve_batch(path,rows,out)
 
 
+def failed_attempt(db, who, video):
+    """Retry requires a recovered failure matching the original task and batch."""
+    from studio import read
+    previous = who['retry_of']
+    key = '/'.join((who['shot_id'],who['take_id'],previous))
+    row = db.execute('SELECT output,video FROM tasks WHERE attempt=?',(key,)).fetchone()
+    require(row and row[1]==video,'Retry requires a preceding attempt in this stage')
+    path = Path(row[0])
+    require((path/'receipt.json').is_file() and (path/'tasks.json').is_file(),
+            'Uncertain dispatch. Check status and fetch task records first')
+    tag = read(path/'receipt.json')['tag']
+    fields = ('project_id','sequence_id','shot_id','take_id')
+    matches = [r for r in read(path/'tasks.json')['tasks'] if r.get('batch_id')==tag and
+               r.get('attempt_id')==previous and all(r.get(k)==who[k] for k in fields)]
+    require(len(matches)==1 and matches[0].get('status')=='failed' and
+            matches[0].get('purpose','primary')==who['purpose'],
+            'Retry requires a recorded failure for this take')
+    return key
+
+
 def reserve_batch(path, rows, out):
     """Reserve a batch with remote assets. Callers verify the compiled identity again at dispatch."""
     require(rows and not Path(out).exists(), 'Use a new batch output')
+    require(Path(path).is_file(),'Initialize the production budget first')
     with closing(connect(path)) as db, db:
         db.execute('BEGIN IMMEDIATE')
         plan=summary(db)['plan']
@@ -68,6 +89,12 @@ def reserve_batch(path, rows, out):
             key = '/'.join([shot,who['take_id'],who['attempt_id']])
             require(not db.execute('SELECT 1 FROM tasks WHERE attempt=?',(key,)).fetchone(),
                     'Already reserved, check receipt and fetch first: '+key)
+            if 'retry_of' in who:
+                prior=failed_attempt(db,who,v)
+                db.execute('CREATE TABLE IF NOT EXISTS retries (previous TEXT PRIMARY KEY, next TEXT UNIQUE)')
+                require(not db.execute('SELECT 1 FROM retries WHERE previous=?',(prior,)).fetchone(),
+                        'Previous attempt already retried. Check status before trying again')
+                db.execute('INSERT INTO retries VALUES (?,?)',(prior,key))
             db.execute('INSERT INTO tasks VALUES (?,?,?,?,?,?)',
                        (key,shot,v,n,str(out.resolve()),datetime.now(timezone.utc).isoformat()))
         result=summary(db)
@@ -75,6 +102,15 @@ def reserve_batch(path, rows, out):
         require(result['video']+len(result['pending'])<=plan['video'],
                 'Video limit reached, including remaining shots')
     return result
+
+
+def charge_dispatch(ledger):
+    require(Path(ledger).is_file(),'Initialize the production budget first')
+    def charge(jobs,identities,stage,out):
+        state=reserve_prepared(ledger,jobs,identities,stage,out)
+        print(json.dumps(state,ensure_ascii=False),flush=True)
+        return state
+    return charge
 
 
 def main():
@@ -94,16 +130,16 @@ def main():
     p.add_argument('--stage',choices=['frames','all'],default='all')
     p.add_argument('--parallel',type=int,choices=range(1,9),default=4)
     p.add_argument('--gpus',nargs='+',type=int,choices=range(8),default=[])
+    p.add_argument('--reuse',action='append',type=Path,default=[])
     p.add_argument('--detach',action='store_true')
     args=ap.parse_args()
     if args.cmd=='init':
         initialize(args.ledger,args.project,args.sequence,args.shots,args.video,args.images)
     elif args.cmd=='run':
         args.film=False
-        def charge(jobs,identities,stage,out):
-            print(reserve_prepared(args.ledger,jobs,identities,stage,out),flush=True)
-        launch(args,before_dispatch=charge)
+        launch(args)
         return
+    require(args.ledger.is_file(),'Initialize the production budget first')
     with closing(connect(args.ledger)) as db:
         print(json.dumps(summary(db),ensure_ascii=False))
 

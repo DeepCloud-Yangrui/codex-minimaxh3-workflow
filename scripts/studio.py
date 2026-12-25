@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess as sp
 import time
+import tempfile
 import uuid
 import zipfile
 
@@ -150,26 +151,64 @@ def launch(args, before_dispatch=None):
             print(ref)
     if args.cmd=='validate':
         return
+    parents = getattr(args, 'reuse', [])
+    known = {}
+    if parents:
+        import h3transfer
+        known = h3transfer.catalog(parents, identities)
     require(args.stage!='frames' or all(j['mode']!='ref2va' for j,_ in jobs),'Ref2VA needs video stage')
     require(not args.film or (args.stage=='all' and len({(j['width'],j['height']) for j,_ in jobs})==1),
             'Film requires same-size video jobs')
+    ledger = getattr(args,'ledger',None)
+    if ledger is not None and before_dispatch is None:
+        from h3quota import charge_dispatch
+        before_dispatch = charge_dispatch(ledger)
+    if before_dispatch is None:
+        print('独立任务，未计入项目额度。受管项目须提供 --ledger。',flush=True)
+    else:
+        print('本批使用项目额度，派发后即使断线也请先查回执。',flush=True)
     from h3first import dispatch
     for src in sources:
         dispatch(src,args.stage,before_dispatch is not None)
     out = args.out.resolve()
-    if before_dispatch is not None:
-        before_dispatch(jobs,identities,args.stage,out)
-    out.mkdir(parents=True,exist_ok=False)
-    tag = 'run_'+uuid.uuid4().hex
+    if out.exists() or out.is_symlink():
+        raise FileExistsError(out)
+    out.parent.mkdir(parents=True,exist_ok=True)
+    # Finish local validation and packaging before touching the shared allowance.
+    with tempfile.TemporaryDirectory(dir=out.parent) as work:
+        staged = Path(work)/'ready'
+        staged.mkdir()
+        tag = package(staged,names,identities,sources,jobs,args,before_dispatch is not None,known)
+        if before_dispatch is not None:
+            before_dispatch(jobs,identities,args.stage,out)
+        staged.rename(out)
     dest = BASE+'/'+tag
+    print(tag,flush=True)
+    try:
+        ssh(f'umask 077; mkdir -p {BASE} && mkdir {dest}')
+        if parents:
+            h3transfer.upload(out,known)
+        else:
+            transfer(out/'request.zip',dest+'/request.zip')
+        print(ssh(f'umask 077; cd {dest} && python3 -m zipfile -e request.zip . || exit 92; '
+                  'nohup python3 -u worker.py > run.log 2>&1 < /dev/null & echo $!'),flush=True)
+    except (OSError,sp.SubprocessError):
+        print(f'提交状态不明，先查 {out}/receipt.json 和 studio.py status，再用 fetch。请勿直接重发。',flush=True)
+        raise
+    if not args.detach:
+        fetch(out,True)
+
+
+def package(out,names,identities,sources,jobs,args,budgeted,known=None):
+    from h3project import digest
+    tag = 'run_'+uuid.uuid4().hex
     batch = dict(names=names,stage=args.stage,parallel=args.parallel,gpus=args.gpus,film=args.film)
     if identities:
         batch.update(identities=identities, batch_id=tag)
-    save(out/'receipt.json',dict(tag=tag,queued=time.time(),**batch))
-    save(out/'local-inputs.json', {j['prefix']:dict(
-        job=src, digests={k:hashlib.sha256(p.read_bytes()).hexdigest()
-                                for k,p in assets.items()})
-        for src,(j,assets) in zip(sources,jobs)})
+    save(out/'receipt.json',dict(tag=tag,queued=time.time(),budgeted=budgeted,**batch))
+    local = {j['prefix']:dict(job=src,digests={k:digest(p) for k,p in assets.items()})
+             for src,(j,assets) in zip(sources,jobs)}
+    save(out/'local-inputs.json',local)
     with zipfile.ZipFile(out/'request.zip','x') as z:
         z.writestr('batch.json',json.dumps(batch))
         for f in ('worker.py','stills.py'):
@@ -179,19 +218,23 @@ def launch(args, before_dispatch=None):
             z.writestr(root+'job.json',json.dumps(j,ensure_ascii=False,indent=2))
             z.writestr(root+'input/',b'')
             for dst,p in assets.items():
+                if known and dst.endswith('.png') and digest(p) in known:
+                    z.write(p,root+'input/'+dst)
+                    continue
                 if dst.endswith('.mp4'):
                     z.write(p,root+'input/'+dst)
                     continue
                 png = sp.check_output(['ffmpeg','-v','error','-nostdin','-i',str(p),'-frames:v','1',
                                        '-c:v','png','-f','image2pipe','-'])
+                require(png.startswith(b'\x89PNG\r\n\x1a\n'),'No usable image '+str(p))
                 z.writestr(root+'input/'+dst,png)
-    print(tag,flush=True)
-    ssh(f'umask 077; mkdir -p {BASE} && mkdir {dest}')
-    transfer(out/'request.zip',dest+'/request.zip')
-    print(ssh(f'umask 077; cd {dest} && python3 -m zipfile -e request.zip . || exit 92; '
-              'nohup python3 -u worker.py > run.log 2>&1 < /dev/null & echo $!'),flush=True)
-    if not args.detach:
-        fetch(out,True)
+    for src,(j,assets) in zip(sources,jobs):
+        require(all(digest(p)==local[j['prefix']]['digests'][key] for key,p in assets.items()),
+                'Source changed while packing')
+        if '_compiled' in src:
+            from h3compile import recheck
+            recheck(src)
+    return tag
 
 
 def status(out):
@@ -253,7 +296,7 @@ def resume_zip(out, tag):
     require(tmp.stat().st_size==total and digest.hexdigest()==expected, 'Incomplete resumed archive')
 
 
-def fetch(out,wait,resume=False):
+def fetch(out,wait,resume=False,parts=False):
     receipt = read(out/'receipt.json')
     tag = receipt['tag']
     require(re.fullmatch('run_[0-9a-f]{32}',tag),'Invalid receipt')
@@ -273,7 +316,11 @@ def fetch(out,wait,resume=False):
             raise RuntimeError('Check remote run.log and use fetch, do not resubmit')
         time.sleep(20)
     tmp = out/'download.part'
-    if resume:
+    if parts:
+        require(not resume, 'Choose either --resume or --parts')
+        import h3transfer
+        h3transfer.recover(out,receipt)
+    elif resume:
         resume_zip(out,tag)
     else:
         transfer(tmp,dest+'/results.zip',True)
@@ -344,6 +391,8 @@ def main():
         p.add_argument('jobs',type=Path,nargs='+')
         if name=='run':
             p.add_argument('--out',type=Path,required=True)
+            p.add_argument('--reuse',action='append',type=Path,default=[])
+            p.add_argument('--ledger',type=Path,help='Use the same SQLite allowance as h3quota run')
             p.add_argument('--parallel',type=int,choices=range(1,9),default=4)
             p.add_argument('--gpus',type=int,choices=range(8),nargs='+',default=[])
             p.add_argument('--stage',choices=['frames','all'],default='all')
@@ -352,6 +401,7 @@ def main():
     p = sub.add_parser('fetch')
     p.add_argument('out',type=Path)
     p.add_argument('--wait',action='store_true')
+    p.add_argument('--parts',action='store_true')
     p.add_argument('--resume',action='store_true',help='Verify partial zip and continue via SFTP')
     p = sub.add_parser('status')
     p.add_argument('out',type=Path)
@@ -372,7 +422,7 @@ def main():
     if args.cmd=='status':
         status(args.out)
     elif args.cmd=='fetch':
-        fetch(args.out,args.wait,args.resume)
+        fetch(args.out,args.wait,args.resume,args.parts)
     else:
         launch(args)
 

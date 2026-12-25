@@ -129,7 +129,10 @@ def group_ids(records, cuts=None):
     return rows, takes, project, seq
 
 
-def summarize(records, cuts=None):
+def summarize(records, cuts=None, labor=None):
+    if labor is not None:
+        from h3labor import attach
+        records, labor_report = attach(records, labor)
     tagged = any("attempt_id" in r or "batch_id" in r for r in records["tasks"])
     rows = records["tasks"]
     project, sequence = records.get("project_id"), None
@@ -197,6 +200,8 @@ def summarize(records, cuts=None):
             row.update({k:raw[k] for k in ("project_id", "sequence_id", "batch_id", "attempt_id",
                 "purpose", "retry_of", "recipe_sha256", "prefix") if k in raw})
             row["manual_minutes"] = seconds(raw.get("manual_minutes"), "manual_minutes")
+            if labor is not None and "manual_phases" in raw:
+                row["manual_phases"] = raw["manual_phases"]
             row["technical"] = raw.get("technical", "pending")
             require(row["technical"] in ("pending","passed","failed"), "Invalid technical decision")
         picks = raw.get("selected_frames")
@@ -299,6 +304,10 @@ def summarize(records, cuts=None):
         if confirmed and complete:
             occurrences = sum(r["output_occurrences"] or 0 for r in tasks)
             require(n and n == occurrences, "Delivery selection length mismatch")
+        if labor is not None:
+            result["labor"] = labor_report
+            if labor_report["running"]:
+                result["manual_minutes"]["complete"] = False
         result["shot_costs"] = {}
         for sid in sorted(targets | {r["shot_id"] for r in fresh}):
             scope = [r for r in fresh if r["shot_id"] == sid]
@@ -352,6 +361,15 @@ def page(r):
     for key, label in (("gpu_seconds", "占卡"), ("seconds", "任务执行"), ("queue_seconds", "排队")):
         m = timing[key]
         lines.append(f"| 已知{label}秒数之和 | {value(m['known_sum'])} | 记录 {m['known']}/{m['total']}，并发会重叠 |")
+    if "labor" in r:
+        from h3labor import PHASES
+        sessions = r["labor"]
+        lines += ["","## 各镜已结束计时（分钟）","",
+                  f"还在计时 {len(sessions['running'])} 段。未计时的环节不补零。后补修正及理由见 report.json。",
+                  "","| 镜头 | "+" | ".join(PHASES)+" |","| --- |"+" --- |"*len(PHASES)]
+        for shot in r["shot_costs"]:
+            times = sessions["by_shot"].get(shot,{})
+            lines.append(f"| {shot} | "+" | ".join(value(times.get(p)) for p in PHASES)+" |")
     lines += ["", "## 按内容看样本", "", "| 类别 | 镜头 | 候选 | 通过 | 失败 | 已知任务秒数 | 计时条数 |",
               "| --- | --- | --- | --- | --- | --- | --- |"]
     for k, group in r["categories"].items():
@@ -395,12 +413,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("records", type=Path, nargs="*", help="tasks.json files, earliest attempt first")
     parser.add_argument("--cuts", type=Path)
+    parser.add_argument("--labor", type=Path, help="Optional h3labor SQLite log with identified tasks")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     require(args.records or args.cuts, "Provide task records or an existing edit")
     cuts = read(args.cuts) if args.cuts else None
     records = merge(map(read, args.records)) if args.records else history(cuts)
-    report = summarize(records, cuts)
+    report = summarize(records, cuts, args.labor)
     outputs = {"report.md": page(report), "checks.md": portable(report),
                "report.json": json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)}
     args.out.mkdir(parents=True, exist_ok=False)
