@@ -90,7 +90,52 @@ def history(cuts):
     return {"project_id": cuts.get("project_id"), "tasks": rows}
 
 
+def group_ids(records, cuts=None):
+    """Deduplicate returned attempts, then partition each target into independent candidates."""
+    from h3ids import unique
+    rows = unique(records["tasks"])
+    project, seq = rows[0]["project_id"], rows[0]["sequence_id"]
+    for context in [records, *rows] + ([cuts] if cuts is not None else []):
+        require(context.get("project_id", project) == project, "Different projects")
+        require(context.get("sequence_id", context.get("sequence", seq)) == seq, "Different sequences")
+    if cuts is not None:
+        require(cuts.get("project_id") == project, "Missing cut project")
+    takes, primary = defaultdict(dict), {}
+    for row in rows:
+        require(not row.get("reused"), "Keep historical reuse separate from identified attempts")
+        if row.get("stage") != "frames":
+            takes[row["shot_id"], row["take_id"]][row["attempt_id"]] = row
+    for (sid, tid), attempts in takes.items():
+        purposes = {r.get("purpose", "primary") for r in attempts.values()}
+        require(len(purposes) == 1, f"Inconsistent purpose {sid}/{tid}")
+        if "primary" in purposes:
+            require(sid not in primary, f"Multiple primary takes {sid}")
+            primary[sid] = tid
+        roots = [k for k, r in attempts.items() if not r.get("retry_of")]
+        require(len(roots) == 1, f"Expected one initial attempt {sid}/{tid}")
+        recipes = {r["recipe_sha256"] for r in attempts.values() if r.get("recipe_sha256")}
+        require(len(recipes) <= 1, f"Changed recipe requires new take {sid}/{tid}")
+        parents = {}
+        for k, row in attempts.items():
+            prev = row.get("retry_of")
+            if prev:
+                require(prev in attempts and attempts[prev]["status"] == "failed" and prev not in parents,
+                        f"Retry requires a single failed predecessor {sid}/{tid}/{prev}")
+                parents[prev] = k
+        current = roots[0]
+        for _ in range(len(attempts)-1):
+            require(current in parents, f"Broken retry chain {sid}/{tid}")
+            current = parents[current]
+    return rows, takes, project, seq
+
+
 def summarize(records, cuts=None):
+    tagged = any("attempt_id" in r or "batch_id" in r for r in records["tasks"])
+    rows = records["tasks"]
+    project, sequence = records.get("project_id"), None
+    if tagged:
+        rows, takes, project, sequence = group_ids(records, cuts)
+
     selected = lookup_cuts(cuts) if cuts is not None else {}
     if cuts is not None:
         if records.get("project_id") and cuts.get("project_id"):
@@ -106,11 +151,11 @@ def summarize(records, cuts=None):
     first, reasons, used, source_rates = {}, Counter(), defaultdict(set), {}
     generated_seconds = Fraction()
     known_frame_counts, known_selections = 0, 0
-    for seq, raw in enumerate(records["tasks"], 1):
+    for seq, raw in enumerate(rows, 1):
         sid, tid = raw["shot_id"], raw["take_id"]
         require(all(isinstance(v, str) and v.strip() for v in (sid, tid)), f"Task {seq}: missing ID")
         key = sid, tid
-        require(key not in seen, f"Duplicate task {key}")
+        require(tagged or key not in seen, f"Duplicate task {key}")
         seen.add(key)
         reused = raw.get("reused", False)
         require(type(reused) is bool, f"Invalid reused flag for {key}")
@@ -125,10 +170,12 @@ def summarize(records, cuts=None):
         # Input order follows actual submission order if explicit attempt numbers are absent.
         attempt = None
         if not reused and video:
-            attempt = count(raw.get("attempt", max(attempts[sid], default=0)+1), "attempt", 1)
+            order = len(attempts[sid])+1
+            attempt = order if tagged else count(raw.get("attempt", max(attempts[sid], default=0)+1), "attempt", 1)
             require(attempt not in attempts[sid], f"Duplicate attempt {sid}/{attempt}")
             attempts[sid].add(attempt)
-            if attempt == 1:
+            initial = raw.get("purpose", "primary") == "primary" and not raw.get("retry_of")
+            if (initial if tagged else attempt == 1):
                 first[sid] = "failed" if status == "failed" else review
         issue = raw.get("reason")
         if issue or status == "failed" or review == "rejected":
@@ -146,8 +193,14 @@ def summarize(records, cuts=None):
             runtime = e-s
         row.update(queued=q, started=s, ended=e, seconds=runtime, gpu_seconds=seconds(raw.get("gpu_seconds"), "gpu_seconds"),
                    queue_seconds=s-q if s is not None and q is not None else None)
+        if tagged:
+            row.update({k:raw[k] for k in ("project_id", "sequence_id", "batch_id", "attempt_id",
+                "purpose", "retry_of", "recipe_sha256", "prefix") if k in raw})
+            row["manual_minutes"] = seconds(raw.get("manual_minutes"), "manual_minutes")
+            row["technical"] = raw.get("technical", "pending")
+            require(row["technical"] in ("pending","passed","failed"), "Invalid technical decision")
         picks = raw.get("selected_frames")
-        if cuts is not None:
+        if cuts is not None and (not tagged or (status == "success" and video)):
             edit = selected.pop(key, {})
             picks = edit.get("selected_frames", [])
             for k in ("source_sha256", "fps"):
@@ -174,7 +227,7 @@ def summarize(records, cuts=None):
                     known_frame_counts += 1
                 known_selections += int(picks is not None)
             if picks and rate:
-                source_key = (reused, row["source_sha256"] or key)
+                source_key = (reused, key if tagged else row["source_sha256"] or key)
                 require(source_rates.setdefault(source_key, rate) == rate, f"Inconsistent rate {key}")
                 used[source_key].update(picks)
         tasks.append(row)
@@ -198,15 +251,16 @@ def summarize(records, cuts=None):
     for cat in GROUPS:
         items = [r for r in videos if r["category"] == cat]
         duration = coverage([r["seconds"] for r in items])
-        groups[cat] = dict(takes=len(items), shots=len({r["shot_id"] for r in items}),
+        n_takes = len({(r["shot_id"],r["take_id"]) for r in items}) if tagged else len(items)
+        groups[cat] = dict(takes=n_takes, shots=len({r["shot_id"] for r in items}),
                            approved=sum(r["review"] == "approved" for r in items),
                            failed=sum(r["status"] == "failed" for r in items),
                            task_seconds=duration["known_sum"], measured=duration["known"])
     evidence = records.get("evidence", {})
     require(isinstance(evidence, dict) and all(v in EVIDENCE for v in evidence.values()), "Invalid evidence")
     targets = set(records.get("target_shots", [])) | set(attempts) | {r["shot_id"] for r in old}
-    return {
-        "schema_version": 1, "project_id": records.get("project_id"),
+    result = {
+        "schema_version": 2 if tagged else 1, "project_id": project,
         "edit_id": cuts.get("edit_id") if cuts else None, "target_shots": sorted(targets),
         "delivery_seconds": float(delivery) if delivery is not None else None,
         "videos": len(videos), "successes": len(good), "failed": sum(r["status"] == "failed" for r in videos),
@@ -224,6 +278,36 @@ def summarize(records, cuts=None):
                   "unmapped": [list(key) for key in selected]},
         "categories": groups, "reasons": dict(reasons), "tasks": tasks, "evidence": evidence,
     }
+    if tagged:
+        confirmed = records.get("delivery_confirmed") is True
+        complete = not selected and known and bool(good) and all(
+            r["status"] != "pending" for r in tasks)
+        result.update(sequence_id=sequence, candidates=len(takes),
+                      retries=sum(bool(r.get("retry_of")) for r in videos),
+                      comparisons=sum(next(iter(a.values())).get("purpose") == "comparison"
+                                      for a in takes.values()),
+                      duplicate_downloads=len(records["tasks"])-len(rows)+records.get("duplicate_downloads",0),
+                      delivery_confirmed=confirmed, manual_minutes=coverage([r["manual_minutes"] for r in fresh]),
+                      content_approved=sum(r["review"]=="approved" for r in good),
+                      technical_passed=sum(r["technical"]=="passed" for r in good),
+                      selected_takes=sum(bool(r["selected_frames"]) for r in good))
+        result["first"].update(unknown_shots=sorted(targets-set(first)), targets=len(targets),
+            rate=ratio(stats["approved"],len(targets)) if decisions==len(targets) else None)
+        if not confirmed or not complete:
+            result["gpu_seconds_per_delivery_second"] = None
+            result["usage"]["rate"] = None
+        if confirmed and complete:
+            occurrences = sum(r["output_occurrences"] or 0 for r in tasks)
+            require(n and n == occurrences, "Delivery selection length mismatch")
+        result["shot_costs"] = {}
+        for sid in sorted(targets | {r["shot_id"] for r in fresh}):
+            scope = [r for r in fresh if r["shot_id"] == sid]
+            result["shot_costs"][sid] = dict(
+                candidates=sum(s==sid for s,t in takes),
+                attempts=len(scope), retries=sum(bool(r.get("retry_of")) for r in scope),
+                gpu_seconds=coverage([r["gpu_seconds"] for r in scope]),
+                manual_minutes=coverage([r["manual_minutes"] for r in scope]))
+    return result
 
 
 def portable(report):
@@ -256,6 +340,15 @@ def page(r):
         f"| 每秒成片占卡秒数 | {value(r['gpu_seconds_per_delivery_second'])} | 含失败和重试 |",
         f"| 制作等待秒数 | {value(r['elapsed_seconds'])} | 首次启动至全部结束，起止齐全 {r['timed_tasks']} 条 |",
     ]
+    if r["schema_version"] == 2:
+        lines[2] = (f"目标 {len(r['target_shots'])} 镜。视频候选 {r['candidates']} 条，其中对照 "
+                    f"{r['comparisons']} 条。视频执行 {r['videos']} 次，其中成功 {r['successes']} 次、"
+                    f"失败 {r['failed']} 次、重试 {r['retries']} 次。")
+        lines.insert(3, f"技术通过 {r['technical_passed']}，内容通过 {r['content_approved']}，"
+                        f"有选帧的候选 {r['selected_takes']}。"
+                        + ("已登记定版。" if r["delivery_confirmed"] else "未定版，正式成本和采用率待核。"))
+        manual = r["manual_minutes"]
+        lines.append(f"| 已知人工分钟 | {value(manual['known_sum'])} | 记录 {manual['known']}/{manual['total']} |")
     for key, label in (("gpu_seconds", "占卡"), ("seconds", "任务执行"), ("queue_seconds", "排队")):
         m = timing[key]
         lines.append(f"| 已知{label}秒数之和 | {value(m['known_sum'])} | 记录 {m['known']}/{m['total']}，并发会重叠 |")
@@ -284,12 +377,17 @@ def read(path):
 def merge(inputs):
     combined = dict(tasks=[], target_shots=[], evidence={})
     for obj in inputs:
-        for key in ("project_id", "delivery_frames", "delivery_fps"):
+        for key in ("project_id", "sequence_id", "delivery_frames", "delivery_fps", "delivery_confirmed"):
             if key in obj:
                 require(combined.setdefault(key, obj[key]) == obj[key], f"Inconsistent {key}")
         combined["tasks"].extend(obj["tasks"])
         combined["target_shots"].extend(obj.get("target_shots", []))
         combined["evidence"].update(obj.get("evidence", {}))
+    if any("attempt_id" in row or "batch_id" in row for row in combined["tasks"]):
+        from h3ids import unique
+        rows = unique(combined["tasks"])
+        combined["duplicate_downloads"] = len(combined["tasks"])-len(rows)
+        combined["tasks"] = rows
     return combined
 
 

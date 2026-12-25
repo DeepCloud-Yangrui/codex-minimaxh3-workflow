@@ -52,6 +52,12 @@ def require(ok, message):
 
 def normalize(src):
     j = read(src)
+    if '_compiled' in j:
+        from h3compile import recheck
+        recheck(j)
+    if 'identity' in j:
+        from h3project import identity
+        identity(j['identity'])
     mode = j.setdefault('mode','first_frame')
     require(mode in ('first_frame','first_last_frame','existing_first_frame','existing_first_last_frame','existing_first_generate_last_frame','ref2va'), 'mode')
     name = j.setdefault('prefix',src.stem)
@@ -123,6 +129,15 @@ def launch(args):
     jobs = [normalize(p.resolve()) for p in args.jobs]
     names = [j['prefix'] for j,_ in jobs]
     require(len(set(n.lower() for n in names))==len(names),'duplicate prefix')
+    sources = [read(src) for src in args.jobs]
+    identities = {}
+    if any('identity' in src for src in sources):
+        from h3project import identity
+        identities = {name: identity(src.get('identity')) for name, src in zip(names, sources)}
+        require(len({(i['project_id'], i['sequence_id']) for i in identities.values()}) == 1,
+                'Use a separate batch per project and sequence')
+        require(len({(i['shot_id'], i['take_id']) for i in identities.values()}) == len(names),
+                'Use distinct takes for parallel versions')
     for j,_ in jobs:
         print(j['prefix'], j['mode'],j['backend'],j['width'],j['height'],j['frames'],'frames',flush=True)
         for ref in j.get('refs',[]):
@@ -137,11 +152,13 @@ def launch(args):
     tag = 'run_'+uuid.uuid4().hex
     dest = BASE+'/'+tag
     batch = dict(names=names,stage=args.stage,parallel=args.parallel,gpus=args.gpus,film=args.film)
+    if identities:
+        batch.update(identities=identities, batch_id=tag)
     save(out/'receipt.json',dict(tag=tag,queued=time.time(),**batch))
     save(out/'local-inputs.json', {j['prefix']:dict(
-        job=read(src), digests={k:hashlib.sha256(p.read_bytes()).hexdigest()
+        job=src, digests={k:hashlib.sha256(p.read_bytes()).hexdigest()
                                 for k,p in assets.items()})
-        for src,(j,assets) in zip(args.jobs,jobs)})
+        for src,(j,assets) in zip(sources,jobs)})
     with zipfile.ZipFile(out/'request.zip','x') as z:
         z.writestr('batch.json',json.dumps(batch))
         for f in ('worker.py','stills.py'):
@@ -235,7 +252,16 @@ def fetch(out,wait):
             write_once(target/'manifest.json',raw)
             print(name,'verified',manifest['seconds'],'s')
         if 'tasks.json' in z.namelist():
-            write_once(out/'tasks.json',z.read('tasks.json'))
+            task_data = z.read('tasks.json')
+            if receipt.get('identities'):
+                rows = json.loads(task_data)['tasks']
+                require(len(rows)==len(receipt['names']), 'Incomplete task list')
+                for name, row in zip(receipt['names'], rows):
+                    expected = dict(receipt['identities'][name], batch_id=tag)
+                    require(all(row.get(k)==v for k,v in expected.items()), 'Wrong task identity '+name)
+            write_once(out/'tasks.json',task_data)
+        else:
+            require(not receipt.get('identities'), 'Missing task records')
     tmp.unlink()
     save(out/'errors.json',errors)
     if errors:

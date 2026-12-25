@@ -14,7 +14,35 @@ python -B scripts/h3stats.py --cuts .\old\cuts.json --out .\history01
 
 第一种汇总执行情况。第二种将复盘副本的记录与剪辑的实际选段关联。第三种把历史取帧表视为旧素材复用，仅统计可证实的长度和来源。不能从已有成片倒推出失败数、首次通过率或占卡时间。
 
-## 任务记录
+## 新任务使用六个编号
+
+每个单镜 JSON 可以增加下面的 identity。前缀仅用于输出目录。项目、场次、镜头三者确定拍摄目标，take_id 区分候选，attempt_id 区分执行尝试。batch_id 由客户端按实际回执号补上。整个批次都要带 identity 或全部沿用旧格式，不得跨项目或场次混跑。
+
+```json
+{"identity":{"project_id":"P01","sequence_id":"Q01","shot_id":"S024","take_id":"T01","attempt_id":"V01","purpose":"primary"}}
+```
+
+首轮主方案用 primary。另一个种子、拍法或参考组合用新的 take_id 并指定 comparison 或 repair。同一候选执行失败后重试，保留拍法和种子，换到 V02 并在 identity 内加 "retry_of":"V01"。相同执行记录再次取回只计一次。编号相同、内容不同会报冲突。帧图尝试可另用 I01，它的成本计入总账，不能成为视频首轮。执行侧在任务日志保存六个编号与素材输入摘要，客户端取回时逐项核对。若批次状态不明，先通过 status 或 fetch 查回执。
+
+使用上面的 h3stats.py 命令汇总。每次只汇总一个项目和场次。剪辑表对齐项目、镜号和候选，建议附 sequence_id。可额外输入一份复盘副本，设置 tasks 为空数组、target_shots 为计划镜号列表。已定版时再写 delivery_confirmed 为 true 并提供 --cuts。如果不用 --cuts，复盘副本中要有 delivery_frames、delivery_fps，并为每条成功底片填写 selected_frames。全部入选帧出现次数须等于交付长度。未定版时不报正式采用率和每秒成片成本。单条记录可加入 manual_minutes 与 technical，后者取 pending、passed 或 failed。技术、内容、选帧、交付分列。相同内容实际拍两次，两次费用都算。选帧按候选内的不同源帧去重。首轮通过率按计划镜数计算，首轮结论未齐时只列已知量。旧素材复用另按历史模式统计，勿冒充新执行。
+
+### 怎样整理旧任务
+
+把映射写成数组，每个旧批次和前缀对应一行。批号取旧 take_id，前缀取旧 shot_id。示例只展示一行。缺依据或一对多会写入 conflicts，须核实后再导入。旧片未找到确认的首轮方案时按对照样本登记。全程另存副本。
+
+```json
+[{"batch_id":"run_demo","prefix":"Left","project_id":"P01","sequence_id":"Q01","shot_id":"S024","take_id":"T01","attempt_id":"V01","purpose":"comparison","evidence":"依据试拍清单的左侧机位和任务摘要"}]
+```
+
+```powershell
+python -B scripts/h3ids.py old/tasks.json --map map.json --out preview01
+# 核对 preview01/preview.json，将已确认的 preview_id 替换下方占位值
+python -B scripts/h3ids.py old/tasks.json --map map.json --out import01 --approve REVIEWED_ID
+```
+
+第二步重算摘要，变化后须重新核对。新目录内有 tasks.json、reverse.json、report.json 及预览。保留原始任务日志，回退只需重新引用原记录。
+
+## 旧格式任务记录
 
 复盘时另建 records.json，保留原任务文件。每条记录对应一次尝试。同一个镜头重试要沿用 shot_id，更换 take_id。若生成时按前缀编号，剪辑时改过编号，先用实际取帧证据对齐两个编号。下面是一组虚构的计时样本，数值只用于演示。
 
@@ -44,7 +72,7 @@ python -B scripts/h3stats.py --cuts .\old\cuts.json --out .\history01
 - 时间戳可填 Unix 秒或带时区的 ISO 时间。seconds 为执行秒数，缺省可用结束减启动。gpu_seconds 只填有依据的实际占卡时长，不用任务时长替代。排队按 started 减 queued 计算。能力验证标记使用 offline、material、server、optional、disabled 或 pending。
 - 未带 --cuts 时，成功候选的 selected_frames 逐项列出采用的源帧号，空数组表示没有采用，省略表示不知道。带 --cuts 时优先按逐帧映射重新取值。出现摘要冲突或越界直接报错。未匹配的镜头和候选列到 usage.unmapped，采用率暂不下结论。
 
-## 阅读结果
+## 阅读旧格式结果
 
 - 首次通过率只统计已有明确首轮结论的镜头。首轮执行失败算未通过。待审、缺失和旧素材不计入分母。
 - 素材采用率按实际底片帧率换算。相同摘要的重复源帧只采用一次，分母为所有成功生成底片的总时长。缺少摘要时按镜号和候选号区分，不能自动判断不同候选是否来自相同文件。

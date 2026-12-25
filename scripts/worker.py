@@ -189,6 +189,14 @@ def render(folder, gpu, stage):
     print(folder.name, 'OK', details['seconds'], flush=True)
 
 
+def task_ids(cfg, name, batch):
+    if 'identities' not in cfg:
+        return dict(shot_id=name, take_id=batch)
+    if cfg['batch_id'] != batch:
+        raise ValueError('Wrong batch')
+    return dict(cfg['identities'][name], batch_id=batch, prefix=name)
+
+
 def main():
     import fcntl
     os.umask(0o077)
@@ -224,7 +232,7 @@ def main():
                 folder = pending.get_nowait()
             except queue.Empty:
                 break
-            item = records[folder.name] = dict(shot_id=folder.name, take_id=ROOT.name, queued=queued,
+            item = records[folder.name] = dict(**task_ids(cfg, folder.name, ROOT.name), queued=queued,
                 gpu=gpu, started=time.time(), status='failed', review='pending', stage=cfg['stage'])
             monitor = None
             usage = folder/'gpu.csv'
@@ -234,9 +242,15 @@ def main():
                                         '--format=csv,noheader,nounits','-l','2'],stdout=f)
                 job = json.loads((folder/'job.json').read_text())
                 inputs = hashlib.sha256((folder/'job.json').read_bytes())
+                # File prefix changes between attempts. Exclude it from the retry comparison.
+                recipe = hashlib.sha256(json.dumps({k:v for k,v in job.items() if k!='prefix'},
+                                                   sort_keys=True).encode())
                 for path in sorted((folder/'input').iterdir()):
-                    inputs.update(path.name.encode())
-                    inputs.update(hashlib.sha256(path.read_bytes()).digest())
+                    digest = hashlib.sha256(path.read_bytes()).digest()
+                    for h in (inputs, recipe):
+                        h.update(path.name.encode())
+                        h.update(digest)
+                item['recipe_sha256'] = recipe.hexdigest()
                 item.update(frames=job['frames'], fps=24, model=REF_MODEL if job['mode']=='ref2va' else MODEL,
                             input_sha256=inputs.hexdigest())
                 render(folder, gpu, cfg['stage'])
@@ -265,7 +279,8 @@ def main():
     while not pending.empty():
         name = pending.get().name
         errors[name] = 'No eligible idle GPU'
-        records[name] = dict(shot_id=name,take_id=ROOT.name,status='failed',reason=errors[name])
+        records[name] = dict(**task_ids(cfg, name, ROOT.name), stage=cfg['stage'],
+                             status='failed', reason=errors[name], gpu_seconds=0)
     with zipfile.ZipFile(ROOT/'partial.zip', 'x', compression=zipfile.ZIP_STORED) as z:
         for name in cfg['names']:
             folder = ROOT/name

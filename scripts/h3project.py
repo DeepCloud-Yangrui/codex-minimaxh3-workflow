@@ -17,6 +17,22 @@ def ident(value):
     return value
 
 
+JOB_IDS = ('project_id', 'sequence_id', 'shot_id', 'take_id', 'attempt_id')
+
+
+def identity(values):
+    """Only portable job identifiers go into the batch request."""
+    require(isinstance(values, dict), 'identity must be an object')
+    ids = {k: ident(values.get(k)) for k in JOB_IDS}
+    purpose = values.get('purpose', 'primary')
+    require(purpose in ('primary', 'comparison', 'repair'), 'unknown take purpose')
+    ids['purpose'] = purpose
+    if 'retry_of' in values:
+        ids['retry_of'] = ident(values['retry_of'])
+        require(ids['retry_of'] != ids['attempt_id'], 'retry cannot refer to itself')
+    return ids
+
+
 def child(root, name):
     root = Path(root).resolve()
     win = PureWindowsPath(name)
