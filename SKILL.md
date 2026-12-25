@@ -7,10 +7,17 @@ description: 用 Qwen-Image 2.1 与 MiniMax H3 完成分镜预演、连续镜头
 
 V2 由 Codex 读剧本、写分镜、看实际画面、提出返工建议并执行脚本。保留已有选版，用户决定是否采用新候选。默认制作静音画面。升级、退回、测试和证据范围见[版本记录](references/versions.md)。
 
-## V2.1.0 从试制到交付
+## V2.2.0 先确认要拍什么，再查实际画面
 
-1. 沿用旧单镜 JSON 时直接 validate。整片从[分镜和任务编译](references/plan.md)开始。先检查角色道具、首尾图来源与上游依赖，逐镜核对任务再提交。按[试制额度与续传](references/production.md)给全片建一份账本。开拍走 h3quota，普通 studio run 不会自动限额。取回中断先找原回执，避免重复开拍。
-2. 先选表情、接触和遮挡等最难的三镜。需要时手动使用[空间示意和姿势对照](references/pose.md)。在[原帧证据](references/evidence.md)里看风险位置，按[候选比较](references/pair.md)同步看同一动作。自动提醒有漏报，人物身份、握点和接戏仍需看原片。对照收益不稳定，默认不加姿势图。
+1. 旧项目先留[素材和审批对照清单](references/baseline22.md)，用副本演练。新建整片时使用 managed 分镜。把观众要看懂的变化写入[导演意图](references/intent.md)，用[节拍预演](references/beats.md)判断起势、关键动作和收势分别有什么画面依据。静态复用须明说。
+2. 追踪[跨镜接触和遮挡](references/continuity.md)。谁接、谁松手、手或道具何时再出现都留证。用[拍法与余量](references/handles.md)选择镜头长度，先保留手头可用的底片和重剪空间。先发 frames 阶段，再看[实际首尾图](references/first.md)并核实指纹。图不合格不要用视频额度试运气。
+3. 受管任务用同一账本。发出后不明先查回执，网络不稳可[复用同项目输入和分件续取](references/transfer.md)。按本次批准的上限和先后顺序做[定向试制](references/trial.md)。首轮、返工、待拍和未审分列，不代替用户定版。
+4. 按[底片事件和剪辑帧表](references/events.md)对照计划与实片。裁切、重复、删帧、换版都要跟进。缺独立实片证据时保持[实验提醒](references/watch.md)关闭。真实声音有授权才按[实际画面听审](references/sound.md)。无声项目不要生成占位声音、模拟听审或声称已核实对白。
+
+## 生产与交付的通用步骤
+
+1. 沿用旧单镜 JSON 时直接 validate。整片从[分镜和任务编译](references/plan.md)开始。先检查角色道具、首尾图来源与上游依赖，逐镜核对任务再提交。按[试制额度与续传](references/production.md)给全片建一份账本。受管任务用 h3quota run 或 studio run --ledger。独立单镜不提供账本时会提醒未计入。取回中断先找原回执，避免重复开拍。
+2. 按项目已定顺序试拍。没有指定时先选表情、接触和遮挡等最难的三镜。需要时手动使用[空间示意和姿势对照](references/pose.md)。在[原帧证据](references/evidence.md)里看风险位置，按[候选比较](references/pair.md)同步看同一动作。自动提醒有漏报，人物身份、握点和接戏仍需看原片。对照收益不稳定，默认不加姿势图。
 3. 取片后按[批注与整片确认](references/approval.md)收回所有必要会话，修复后重看受影响区间、两侧接缝和整片。改镜长要按帧偏移核对保护区，再检查字幕和声音。收到明确的选版和交付决定后才登记批准。
 4. 默认保留静音母版。需要声音时按[音画复核](references/sound.md)确认素材可用、同步点和实听证据，缺项时关闭有声交付。按[文件交付](references/delivery.md)逐项核对本次确实要交的版本。仍有阻断或缺回执时只交工作候选与问题清单。
 5. [制作复盘](references/stats.md)分别统计尝试、技术通过、内容通过、剪入和交付。只有已定版且数据完整时才报最终采用率和每秒成本。旧作品恢复和兼容范围见[版本记录](references/versions.md)。
