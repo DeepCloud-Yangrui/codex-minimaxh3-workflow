@@ -1,0 +1,187 @@
+"""Offline review sessions, complete receipts and append-only issue history."""
+from datetime import datetime, timezone
+import re
+import uuid
+
+from h3edit import load, must, save
+from h3lock import key, snapshot
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _events(ledger, project):
+    for path in sorted((ledger/'notes').glob('*.json')):
+        event = load(path)
+        if event['project'] == project:
+            yield event
+
+
+def _append(ledger, kind, project, **payload):
+    out = ledger/'notes'
+    out.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc)
+    path = out/(now.strftime('%Y%m%dT%H%M%S%f')+'-'+uuid.uuid4().hex+'.json')
+    save(path, dict(type=kind, project=project, recorded=now.isoformat(), **payload))
+    return path
+
+
+def _read(folder):
+    from h3review import checked
+    cuts, hashes = checked(folder)
+    return cuts, hashes, key(snapshot(cuts, hashes))
+
+
+def open_session(folder, ledger, actor, scope='all'):
+    """Register first. Even a reviewer who found nothing must return a receipt."""
+    must(actor.strip() and scope.strip(), 'Session reviewer and scope required')
+    cuts, _, version = _read(folder)
+    session = dict(session=uuid.uuid4().hex, project=cuts['project_id'], edit=cuts['edit_id'],
+                   version=version, actor=actor, scope=scope)
+    _append(ledger, 'open', session['project'], session=session)
+    return session
+
+
+def receipt(session, notes):
+    identity = {k:session[k] for k in ('session','project','edit','version')}
+    return dict(identity, count=len(notes), notes=notes)
+
+
+def _state(ledger, project):
+    sessions, returned, issues, records = {}, {}, {}, []
+    for event in _events(ledger, project):
+        records.append(key(event))
+        if event['type'] == 'open':
+            s = event['session']
+            sessions[s['session']] = s
+        elif event['type'] == 'received':
+            report = event['report']
+            sid = report['session']
+            must(sid in sessions and sid not in returned, 'Missing or duplicate review session')
+            returned[sid] = report
+            for note in report['notes']:
+                uid = note['id']
+                must(uid not in issues,'Duplicate issue ID')
+                issues[uid] = dict(note, session=sid, source=event['sources'][uid],
+                                   edit=report['edit'], history=[])
+        elif event['type'] == 'update':
+            issue = issues[event['issue']]
+            must(event['previous'] == issue['status'], 'Concurrent issue update, inspect history')
+            issue['status'] = event['status']
+            issue['history'].append(event)
+        else:
+            raise ValueError('Unrecognized review history entry')
+    return sessions, returned, issues, records
+
+
+def evidence(cuts, hashes, frame):
+    must(type(frame) is int, 'Integer timeline frame required')
+    i = frame-cuts['start']
+    must(0 <= i < len(hashes), 'Outside reviewed frame range')
+    row = cuts['frames'][i]
+    return [frame, row['shot'], row['take'], row['source_frame'], hashes[i]]
+
+
+def _validate_note(note, cuts, hashes):
+    must(isinstance(note,dict) and isinstance(note.get('id'),str) and
+         re.fullmatch('[a-zA-Z0-9_-]{1,96}',note['id']), 'Issue ID required')
+    must(note.get('status') == 'pending' and note.get('severity') in ('阻断','建议'),
+         'Review severity or initial state invalid')
+    must(isinstance(note.get('part'), str) and isinstance(note.get('note'),str)
+         and note['note'].strip(), 'Review note required')
+    ev = note.get('evidence')
+    must(isinstance(ev,list) and len(ev)==5 and ev == evidence(cuts,hashes,ev[0]),
+         'Wrong frame, source or picture digest')
+    row = cuts['frames'][ev[0]-cuts['start']]
+    return row['source_sha256']
+
+
+def ingest(folder, ledger, report):
+    """Import one complete receipt. Reject every item if one does not match."""
+    cuts, hashes, version = _read(folder)
+    project = cuts['project_id']
+    sessions, returned, issues, _ = _state(ledger, project)
+    try:
+        must(isinstance(report,dict), 'Old pending notes need preview and a registered session')
+        sid = report.get('session')
+        must(isinstance(sid,str) and sid in sessions, 'Unknown session')
+        session = sessions[sid]
+        must(session['version']==version and all(report.get(k)==session[k] for k in
+             ('project','edit','version')), 'Wrong project, edit or version')
+        notes = report.get('notes')
+        must(isinstance(notes,list) and type(report.get('count')) is int and
+             report['count']==len(notes), 'Incomplete receipt')
+        if sid in returned:
+            must(returned[sid] == report, 'Conflicting receipt, reopen in a new session')
+            return dict(session=sid, duplicate=True, imported=0)
+        sources = {}
+        for note in notes:
+            source = _validate_note(note, cuts, hashes)
+            uid = note['id']
+            must(uid not in sources and uid not in issues, 'Conflicting issue ID '+uid)
+            sources[uid] = source
+    except ValueError as exc:
+        root = ledger/'quarantine'
+        root.mkdir(parents=True,exist_ok=True)
+        save(root/(uuid.uuid4().hex+'.json'),dict(error=str(exc), report=report, recorded=_now()))
+        raise
+    _append(ledger, 'received', project, report=report, sources=sources)
+    return dict(session=sid, duplicate=False, imported=len(notes))
+
+
+def pending(cuts, ledger):
+    sessions, returned, issues, records = _state(ledger, cuts['project_id'])
+    blocking = {'session/'+sid: ['receipt missing', s['actor'], s['edit']]
+                for sid,s in sessions.items() if sid not in returned}
+    for uid, issue in issues.items():
+        if issue['severity']=='阻断' and issue['status'] not in ('resolved','accepted'):
+            blocking['issue/'+uid] = [issue['status'],issue['edit'],issue['note']]
+    return blocking, key(records) if records else None
+
+
+def status(folder, ledger):
+    cuts, _, _ = _read(folder)
+    sessions, returned, issues, _ = _state(ledger,cuts['project_id'])
+    for item in issues.values():
+        item['suggested_frames'] = [
+            f['frame'] for f in cuts['frames']
+            if f['source_sha256']==item['source'] and f['source_frame']==item['evidence'][3]]
+    return dict(sessions=sessions, receipts=list(returned), issues=issues,
+                pending=pending(cuts,ledger)[0])
+
+
+def update(folder, ledger, uid, action, actor, evidence_text, reason=''):
+    cuts, _, version = _read(folder)
+    project = cuts['project_id']
+    issues = _state(ledger,project)[2]
+    must(uid in issues and actor.strip() and evidence_text.strip(),
+         'Known issue, reviewer and evidence required')
+    previous = issues[uid]['status']
+    choices = {
+        'fixed': (('pending','reopened'),'review'),
+        'verify': (('review',),'resolved'),
+        'accept-exception': (('pending','reopened','review'),'accepted'),
+        'reopen': (('review','resolved','accepted'),'reopened')}
+    must(action in choices and previous in choices[action][0], 'Invalid issue transition')
+    if action == 'accept-exception':
+        must(reason.strip(), 'Explicit user exception and reason required')
+    return _append(ledger, 'update', project, issue=uid, previous=previous, action=action,
+                   status=choices[action][1], actor=actor, evidence=evidence_text,
+                   reason=reason, version=version, edit=cuts['edit_id'])
+
+
+def preview_legacy(folder, raw):
+    """Show matches without treating old pending JSON as a signed receipt."""
+    cuts, hashes, _ = _read(folder)
+    must(isinstance(raw,list),'Expected legacy notes array')
+    result = []
+    for row in raw:
+        try:
+            must(row['project']==cuts['project_id'] and row['edit']==cuts['edit_id'],'Other edit')
+            _validate_note(dict(row,id='preview'),cuts,hashes)
+            state = 'matched-needs-confirmation'
+        except (ValueError, KeyError, TypeError):
+            state = 'missing-or-stale-evidence'
+        result.append(dict(note=row, preview=state))
+    return result

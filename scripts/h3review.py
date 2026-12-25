@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import uuid
 
+import h3notes
 from h3edit import check_sources, load, render, sha, validate
 from h3project import dump, require
 from h3lock import key, normalized, snapshot, differences, protection
@@ -69,7 +70,11 @@ def _review(folder, ledger):
                for item,state in states.items()}
     missing = {k:v for k,v in missing.items() if v}
     film = snapshot(cuts, hashes)
+    unresolved, history = h3notes.pending(cuts, ledger)
+    missing.update(unresolved)
     proof = key(sorted(decisions.items()))
+    if history is not None:
+        proof = key([proof, history])
     status = dict(version=key(film), decisions=proof, diff=None, protection=None, pending=[])
     if not lock:
         status['pending'].append('confirm full film')
@@ -184,7 +189,7 @@ def restore(folder, ledger, root, out):
                            kind='restore',decision='restored',frames=len(result),path=out.name))
 
 
-def page(left, right, out):
+def page(left, right, out, ledger=None, actor="", scope="all"):
     pair = [checked(p) for p in (left,right)]
     a,b = [c for c,h in pair]
     for k in ('project_id','width','height','fps','start'):
@@ -196,11 +201,14 @@ def page(left, right, out):
     data = [dict(project=c['project_id'],edit=c['edit_id'],fps=c['fps'],
                  rows=[[f[k] for k in ('frame','shot','take','source_frame')]+[h[i]]
                        for i,f in enumerate(c['frames'])]) for c,h in pair]
+    if ledger is not None:
+        data[1]['session'] = h3notes.open_session(right,ledger,actor,scope)
+        dump(out/'session.json',data[1]['session'])
     (out/'index.html').write_text(HTML.replace('@@',json.dumps(data,ensure_ascii=False).replace('<',r'\u003c')),
                                   encoding='utf8')
 
 
-HTML = """<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+HTML = r"""<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>逐帧对照</title><style>body{margin:3vw;background:#12232a;color:#e8efee;font:16px system-ui}
 main{display:flex;gap:12px}section{width:50%}video,input[type=range]{width:100%}
 button,select,input{padding:9px;margin:4px;border:0;border-radius:5px}button{background:#80e0c9;cursor:pointer}
@@ -213,7 +221,7 @@ p{color:#cdd}.warn{color:#fc9}@media(max-width:700px){main{display:block}section
 <p>左右键逐帧。选择切点循环查看前后六帧。浏览器预览有解码误差，精确证据请核对无损片。</p>
 <input id="where" placeholder="部位"><select id="level"><option>阻断</option><option>建议</option></select>
 <input id="issue" placeholder="问题及修改建议"><button id="save">记录本帧</button><button id="download">导出批注</button>
-<p class="warn">批注只在本页暂存。刷新或关闭前请先导出批注文件。</p>
+<p id="info"></p><p id="warning" class="warn">请导出批注。必要审片即使零意见也需交回。</p>
 <pre id="notes"></pre><script>
 const data=@@, v=[...document.querySelectorAll('video')], p=[...document.querySelectorAll('section p')];
 const el=id=>document.getElementById(id), bar=el('bar'), cut=el('cut'),fps=data[0].fps, rows=data[0].rows, n=rows.length, mem=[];
@@ -235,16 +243,50 @@ el('speed').onchange=()=>v.forEach(x=>x.playbackRate=+el('speed').value);
 cut.onchange=()=>{run=false;let j=+cut.value;start=j<0?0:Math.max(0,j-6);end=j<0?n:Math.min(n,j+6);show(start)};
 document.onkeydown=e=>{if(e.target.closest('input,select,textarea,[contenteditable]')||!['ArrowLeft','ArrowRight'].includes(e.key))return;
 e.preventDefault();step(e.key==='ArrowLeft'?-1:1)};
-el('save').onclick=()=>{step(0);if(!el('issue').value.trim())return;
-mem.push({project:data[1].project,edit:data[1].edit,evidence:data[1].rows[i],part:el('where').value,severity:el('level').value,
-note:el('issue').value,status:'pending'});el('notes').textContent=mem.map(x=>'F'+x.evidence[0]+' '+x.note).join('\\n');el('issue').value=''};
-el('download').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(mem,null,2)]));
-a.download='review-notes.json';a.click()};show(0)</script></html>"""
+const session=data[1].session,info=el('info'),warning=el('warning');
+let dirty=false,storage=!!session,locked=false;
+const draftId=session?'h3-review-v1/'+session.session:null;
+info.textContent=session?'必要审片 · '+session.actor+' · '+session.scope+' · '+session.session:
+'仅供浏览 · 未登记会话，批注只能手工核对，无法作为正式回执。';
+function display(){el('notes').textContent=mem.map(x=>x.id+' '+x.severity+' F'+x.evidence[0]+' '+x.part+' '+x.note).join('\n')}
+function unavailable(){storage=false;warning.textContent='本地存储不可用。请先导出 JSON，刷新会丢失未导出的批注。'}
+function persist(){
+ if(!draftId||!storage)return;
+ try{localStorage.setItem(draftId,JSON.stringify({version:session.version,notes:mem,locked}))}
+ catch(e){unavailable()}}
+function closeForm(){locked=true;el('save').disabled=true;el('download').textContent='再次导出回执';
+ warning.textContent='本轮已封存。请将回执交回导入。补充意见请另开一轮。'}
+if(session){
+ el('download').textContent='结束本轮并导出回执';
+ try{const raw=localStorage.getItem(draftId);
+ if(raw){const draft=JSON.parse(raw);
+ if(draft.version!==session.version||!Array.isArray(draft.notes))throw Error('draft mismatch');
+ mem.push(...draft.notes);display();dirty=mem.length>0&&!draft.locked;
+ if(draft.locked)closeForm();else warning.textContent='已恢复本轮草稿。请导出完整回执后交回。'}}
+ catch(e){unavailable()}}
+window.addEventListener('beforeunload',e=>{if(dirty&&!storage){e.preventDefault();e.returnValue=''}});
+el('save').onclick=()=>{
+ step(0);if(locked||!el('issue').value.trim())return;
+ const note={id:(session?session.session:'local')+'-'+(mem.length+1),project:data[1].project,
+ edit:data[1].edit,evidence:data[1].rows[i],part:el('where').value,severity:el('level').value,
+ note:el('issue').value.trim(),status:'pending'};
+ mem.push(note);display();dirty=true;persist();el('issue').value=''};
+el('download').onclick=()=>{
+ if(el('issue').value.trim()){warning.textContent='还有未记录的输入，请先点击“记录本帧”。';return}
+ let dataOut=mem;
+ if(session){
+ if(!mem.length&&!locked&&!confirm('本轮没有意见，确认提交零意见回执？'))return;
+ dataOut={project:session.project,edit:session.edit,version:session.version,session:session.session,count:mem.length,notes:mem};
+ closeForm();persist()}
+ let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(dataOut,null,2)],{type:'application/json'}));
+ a.download=session?'review-'+session.session+'.json':'review-notes.json';a.click();
+ setTimeout(()=>URL.revokeObjectURL(a.href),1000);dirty=false};show(0)</script></html>"""
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('action',choices=['page','status','record','release','restore','diff','confirm'])
+    parser.add_argument('action',choices=['page','status','record','release','restore','diff','confirm',
+                      'session','notes','ingest','issue','preview-notes'])
     parser.add_argument('folder',type=Path)
     parser.add_argument('--other',type=Path)
     parser.add_argument('--ledger',type=Path)
@@ -256,13 +298,29 @@ if __name__ == '__main__':
     parser.add_argument('--actor',default='')
     parser.add_argument('--evidence',default='')
     parser.add_argument('--reason',default='')
+    parser.add_argument('--scope',default='all')
+    parser.add_argument('--file',type=Path)
+    parser.add_argument('--issue')
     a = parser.parse_args()
     if a.action=='page':
         require(a.other and a.out,'--other and --out required')
-        page(a.folder,a.other,a.out)
+        require(bool(a.ledger)==bool(a.actor.strip()),'Pass both --ledger and --actor for required review')
+        page(a.folder,a.other,a.out,a.ledger,a.actor,a.scope)
+    elif a.action=='preview-notes':
+        require(a.file,'--file required')
+        print(json.dumps(h3notes.preview_legacy(a.folder,load(a.file)),ensure_ascii=False,indent=2))
     else:
         require(a.ledger,'--ledger required')
-        if a.action=='status':
+        if a.action=='session':
+            print(json.dumps(h3notes.open_session(a.folder,a.ledger,a.actor,a.scope),ensure_ascii=False))
+        elif a.action=='notes':
+            print(json.dumps(h3notes.status(a.folder,a.ledger),ensure_ascii=False,indent=2))
+        elif a.action=='ingest':
+            require(a.file,'--file required')
+            print(json.dumps(h3notes.ingest(a.folder,a.ledger,load(a.file)),ensure_ascii=False))
+        elif a.action=='issue':
+            print(h3notes.update(a.folder,a.ledger,a.issue,a.value,a.actor,a.evidence,a.reason))
+        elif a.action=='status':
             print(json.dumps(inspect(a.folder,a.ledger)[2],ensure_ascii=False,indent=2))
         elif a.action=='diff':
             print(json.dumps(film_status(a.folder,a.ledger),ensure_ascii=False,indent=2))

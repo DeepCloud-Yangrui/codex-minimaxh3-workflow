@@ -1,4 +1,4 @@
-# v2.1.0-alpha.2 逐镜审核、整片确认与退回
+# v2.1.0-alpha.3 逐镜审核、整片确认与退回
 
 旧 --film 仍然只做粗剪。h3review.py 读取 h3edit 渲染目录。候选、审批、交付目录分开。审批记录只在本机保存，不能代替联网身份认证。演练另用独立的模拟账本。只在收到真实的用户决定后登记选版和整片确认。
 
@@ -34,3 +34,23 @@ python h3edit.py compare E01/cuts.json E02/cuts.json --allow 108 179 --out proof
 ```
 
 变长补丁必须从 108 开始独立填写。两端均需完整渲染。比较时保留逐帧来源、裁切、图层和无损 RGB 检查，移位区按新旧帧对应表核对。例如加六帧后旧 F184 对应新 F190。E02/comparison.json 记录保护区、帧映射和越界修改。若原片仍是当前锁定版本，确认新剪辑时还会对锁定版再次检查指定修改窗口。多轮未签收变动须逐轮保存比较报告，不能直接假定保护区一致。切点、字幕与音效需复核起止和跨区段事件。
+
+
+## 必要审片和批注回收
+
+带 --ledger 和 --actor 的 page 命令在生成比较页时登记右侧候选的必要会话。--scope 是供人查看的审阅范围，不限制可记录的帧。只浏览时可省略这两个参数，但这种页面的批注只能手工核查，交付检查无法发现未登记的意见。
+
+```
+python h3review.py page E01 --other E02 --out compare02 --ledger review --actor director --scope "整片与交接处"
+python h3review.py notes E02 --ledger review
+python h3review.py ingest E02 --ledger review --file review-会话号.json
+python h3review.py issue E03 --ledger review --issue 问题号 --value fixed --actor editor --evidence "已修复，见新版 F120"
+python h3review.py issue E03 --ledger review --issue 问题号 --value verify --actor director --evidence "已查看新版 F114 至 F126"
+```
+
+1. 打开 compare02/index.html。左右键逐帧。画面位置以右侧候选为准。填部位、问题和严重程度后点击“记录本帧”。浏览器允许时按会话保存草稿。浏览器存储不可用时，手工导出 JSON 后再关闭。保留原始页面、session.json 和原受审剪辑目录以便核对。
+2. 一轮结束时导出完整回执，零意见也要导出。回执针对该轮已登记的右侧版本，导入时使用当时的原剪辑目录。缺件、版本不符、批注号冲突会阻止导入，问题副本保存在账本 quarantine 目录。重复交回同一份不会重复记账。已封存的会话需要补充意见时，另建必要会话，或者用 reopen 重开已有问题。账本由一人按顺序写入。
+3. fixed 表示修复待核，仍然阻止交付。verify 由复核者看过实际证据后登记。确认后才能重新签收整片。仅在用户明确接受例外时用 accept-exception，附上 --reason 和用户决定的证据。reopen 后立即恢复阻断。建议项可以留档，不阻断。切换剪辑不会消掉未解决的阻断项。notes 会按底片摘要和源帧列出当前剪辑的可能位置，需要人核实。
+4. 老版数组批注用 python h3review.py preview-notes E02 --file review-notes.json 只读预览。逐项核对后在新会话重新登记。缺版本、无摘要的不能当作已收到的正式回执。离线回执靠登记和回收管理，浏览器未知的未提交内容仍须审片人负责核实。
+
+脚本集成可用 h3notes.open_session、evidence、receipt、ingest。单独执行 session 只登记会话，适合有配套导出逻辑的审片工具。普通用户用 page 一步生成会话和页面。
