@@ -397,11 +397,15 @@ def render(movie, planfile, out):
         data["audio_status"] = "incomplete"
     elif ready:
         candidate = out/"av_candidate.mp4"
-        mix(silent, candidate, ready, n, fps)
-        data["av"] = check(candidate, av=True, reference=silent, expected=picture,
+        data['av_picture'] = 'subtitled' if plan.get('burn') and plan.get('captions') else 'silent'
+        source_picture = burned if data['av_picture']=='subtitled' else silent
+        mix(source_picture, candidate, ready, n, fps)
+        data["av"] = check(candidate, av=True, reference=source_picture, expected=picture,
                            target=plan.get("reference_lufs", -16))
         data["audio_status"] = data["av"]["sync"]["status"]
     save(out/"post-report.json", data)
+    from h3delivery import create_manifest
+    create_manifest(out,data)
     return data
 
 
