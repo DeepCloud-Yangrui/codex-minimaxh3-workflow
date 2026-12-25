@@ -1,5 +1,6 @@
 """Frame-accurate silent rush checks and editable HyperFrames assembly."""
 import argparse
+import os
 from fractions import Fraction
 import hashlib
 import json
@@ -9,9 +10,16 @@ import subprocess as sp
 
 from studio import read, save, require
 
-TOOLS = Path('E:/AI-Video-Tools')
-HF = TOOLS/'bin/hyperframes.cmd'
-GSAP = TOOLS/'hyperframes/node_modules/hyperframes/dist/vendor/npm/gsap@3.15.0/dist/gsap.min.js'
+TOOLS = Path(os.environ.get('H3_TOOLS','E:/AI-Video-Tools'))
+HF = Path(os.environ.get('H3_HYPERFRAMES',TOOLS/'bin/hyperframes.cmd'))
+GSAP = Path(os.environ.get('H3_GSAP',TOOLS/'hyperframes/node_modules/hyperframes/dist/vendor/npm/gsap@3.15.0/dist/gsap.min.js'))
+
+
+def check_tools():
+    for tool in (HF, GSAP):
+        require(tool.is_file(), f'Missing {tool.name}. Set H3_HYPERFRAMES / H3_GSAP')
+    for tool in ('ffmpeg','ffprobe'):
+        require(shutil.which(tool), f'Missing {tool}')
 
 
 def probe(movie):
@@ -57,6 +65,7 @@ def review(movie,out,expected=None):
 
 
 def assemble(movies,out):
+    check_tools()
     dims = [probe(f) for f in movies]
     w,h,_ = dims[0]
     require(all((a,b)==(w,h) for a,b,_ in dims),'Match clip sizes first')

@@ -181,6 +181,7 @@ def main():
         if len(locks)>=min(cfg['parallel'],pending.qsize()):
             break
     errors = {}
+    records = {}
 
     def consume(gpu):
         while not pending.empty():
@@ -192,24 +193,37 @@ def main():
                 folder = pending.get_nowait()
             except queue.Empty:
                 break
+            item = records[folder.name] = dict(shot_id=folder.name, take_id=ROOT.name,
+                gpu=gpu, started=time.time(), status='failed', review='pending', stage=cfg['stage'])
             try:
+                job = json.loads((folder/'job.json').read_text())
+                item.update(frames=job['frames'], fps=24, model=MODEL,
+                            input_sha256=hashlib.sha256((folder/'job.json').read_bytes()).hexdigest())
                 render(folder, gpu, cfg['stage'])
+                item['status']='success'
             except Exception as e:
                 errors[folder.name] = str(e)
+                item['reason']=type(e).__name__
                 print(folder.name, 'ERROR', e, flush=True)
+            finally:
+                item['ended']=time.time()
+                item['seconds']=round(item['ended']-item['started'],3)
 
     with futures.ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(consume, [g for g,l in locks]))
     for _,lock in locks:
         lock.close()
     while not pending.empty():
-        errors[pending.get().name] = 'No eligible idle GPU'
+        name = pending.get().name
+        errors[name] = 'No eligible idle GPU'
+        records[name] = dict(shot_id=name,take_id=ROOT.name,status='failed',reason=errors[name])
     with zipfile.ZipFile(ROOT/'partial.zip', 'x', compression=zipfile.ZIP_STORED) as z:
         for name in cfg['names']:
             folder = ROOT/name
             for f in [*folder.glob('*.json'), *folder.glob('*.mp4'), *(folder/'input').glob('*.png')]:
                 z.write(f, name+'/'+f.name)
         z.writestr('errors.json',json.dumps(errors, indent=2))
+        z.writestr('tasks.json',json.dumps(dict(tasks=[records[n] for n in cfg['names']]),indent=2))
     (ROOT/'partial.zip').rename(ROOT/'results.zip')
     print('DONE', errors, flush=True)
 

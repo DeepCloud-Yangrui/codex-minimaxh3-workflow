@@ -105,7 +105,14 @@ def normalize(src):
         require(type(idx) is int and prev<idx<j['frames']-1,'Guide order or bounds')
         prev = idx
         guide['image'] = source(guide['image'],f'pose{i}.png')
-    return j,assets
+    # Project notes, private references and arbitrary metadata stay local.
+    allowed = {'mode','prefix','backend','fps','frames','width','height','video_steps',
+               'image_steps','image_seed','last_image_seed','video_seed','video_prompt',
+               'image_prompt','last_image_prompt','first_frame_image','last_frame_image',
+               'reference_image','guides'}
+    wire = {k:v for k,v in j.items() if k in allowed}
+    wire['guides'] = [dict(image=g['image'],frame_idx=g['frame_idx']) for g in guides]
+    return wire,assets
 
 
 def launch(args):
@@ -123,7 +130,11 @@ def launch(args):
     tag = 'run_'+uuid.uuid4().hex
     dest = BASE+'/'+tag
     batch = dict(names=names,stage=args.stage,parallel=args.parallel,gpus=args.gpus,film=args.film)
-    save(out/'receipt.json',dict(tag=tag,**batch))
+    save(out/'receipt.json',dict(tag=tag,queued=time.time(),**batch))
+    save(out/'local-inputs.json', {j['prefix']:dict(
+        job=read(src), digests={k:hashlib.sha256(p.read_bytes()).hexdigest()
+                                for k,p in assets.items()})
+        for src,(j,assets) in zip(args.jobs,jobs)})
     with zipfile.ZipFile(out/'request.zip','x') as z:
         z.writestr('batch.json',json.dumps(batch))
         for f in ('worker.py','stills.py'):
@@ -185,6 +196,8 @@ def fetch(out,wait):
                 write_once(target/file,data)
             write_once(target/'manifest.json',raw)
             print(name,'verified',manifest['seconds'],'s')
+        if 'tasks.json' in z.namelist():
+            write_once(out/'tasks.json',z.read('tasks.json'))
     tmp.unlink()
     save(out/'errors.json',errors)
     if errors:
