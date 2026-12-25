@@ -164,3 +164,9 @@ if __name__=='__main__':
     p.add_argument('out',type=Path)
     a=p.parse_args()
     export(trace_states(**read(a.manifest)),a.out)
+
+
+def spatial_gaps(projection):
+    """Report previsualization problems without creating observed real states."""
+    return [dict(frame=row["frame"], reason=issue, review_only=True)
+            for row in projection["rows"] for issue in row["issues"]]

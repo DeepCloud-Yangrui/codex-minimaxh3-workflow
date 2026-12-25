@@ -258,3 +258,11 @@ if __name__=="__main__":
     rehearsal=render_animatic(**spec)
     export(rehearsal,args.out)
     print(rehearsal["shot_id"],rehearsal["issues"])
+
+
+def perspective_preview(number, out):
+    """Render the selected high-risk rehearsal by projecting 3D points."""
+    from h3space import rehearse, draw as draw_perspective
+    report = rehearse(number)
+    export(report, out, draw_perspective)
+    return report

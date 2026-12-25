@@ -256,6 +256,12 @@ def interpolate_pose(keys, frame):
     return tuple(keys[-1][1:])
 
 
+def perspective(scene, lens, transforms):
+    """Use calibrated world coordinates where available, keeping pose() orthographic."""
+    from h3space import project_scene
+    return project_scene(scene, lens, transforms)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="action", required=True)

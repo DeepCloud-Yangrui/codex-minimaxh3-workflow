@@ -123,3 +123,9 @@ if __name__=='__main__':
     p.add_argument('--fps',type=int,choices=[24,30],default=24)
     a=p.parse_args()
     export(propose_shots(read(a.action),read(a.space),a.fps),a.out)
+
+
+def compare_lenses(scene, transforms, lenses):
+    """Keep one motion sequence fixed while comparing framing and occlusion."""
+    from h3space import project_scene
+    return [project_scene(scene, lens, transforms) for lens in lenses]
