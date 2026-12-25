@@ -94,3 +94,19 @@ python -B h3stats.py D:/work/pilot/tasks.json --labor D:/work/time.sqlite --out 
 把示例 1 换成 start 返回的编号。同一操作人先停止当前计时再开启下一段。更正填该段应计的总分钟，保留每次修改前后的值及原因。按本机时钟记时，跨人并行的工作分别累计。报表复核完整任务编号和批次，须提供该工时库涉及的所有批次。已有 manual_minutes 总数的任务不能重复叠加计时库记录。
 
 逐镜表只列已结束的已知分钟，未记的环节显示暂无数据。任务覆盖数表示至少登记过一段或已填总数的任务，不保证整段制作时间都已计入。未停止计时另列。占卡累计、首末跨度、排队加总和人工时间各自独立。受管记录未登记定版或未能对应所有选帧时，正式每秒投入保留未知。项目回执、操作人和修改理由均应留在本地。
+
+## V2.2.1　跨场次的旧底片
+
+只把核过的旧场次加到本地 archive.json。字段 catalogs 是数组，每项保留原始 project_id、sequence_id 和全量 tasks。项目不同还须在该项附上 permit，记录获准借用方 target、确认者 actor 和真实依据 evidence。绝不从文件名倒推来源，也不把旧审批自动沿用到新剪辑。
+
+```powershell
+python -B h3stats.py current.json --cuts cuts.json --archive archive.json --root media --out audit
+python -B h3sources.py cuts.json --root media --registry registry.json --out mapped
+python -B h3edit.py validate mapped/bound-cuts.json --root media
+```
+
+current.json 是本项目本场次的完整执行清单。registry.json 放在媒体根目录，形如 `{"current":当前执行清单对象,"archive":旧场次清单对象}`，把占位文字换成对象。只保留项目内所需的标识、原始执行记录和许可，不能提交到仓库。h3stats 不传 archive 时保留原有统计行为。未传 root 的统计只核元数据。正式混剪前使用 h3sources 先生成带登记表摘要的 bound-cuts.json，以它作为新版剪辑输入，重走画面与审批检查。历史普通剪辑仍可在原模式打开。
+
+按镜号、候选和原件摘要找到执行，再检查帧率与逐帧边界。执行引用写为 `项目/场次/镜号/候选/尝试/批次`。同一结果来自多次执行时，在 archive 的 bindings 对象中以媒体相对路径为键，明确指定执行引用。撤销复用时把引用加入 revoked 列表并更新本地登记表。已绑定版本渲染、审片导出和正式交付均会重新核对该表及媒体，变化时停止，重新核查和审批。lineage.json 的 affected 按左闭右开区间列出涉及的画面与两侧接缝，未解决则不生成绑定剪辑。lineage.csv 列出每一个输出帧，重复显示同一帧不增加费用。
+
+新增用量分列所有新底片长度 generated、入剪新底片的总长度 entered 和去重后选用的新源帧 selected。相同源帧变速或重复后可有多个成片帧。旧底片保留原执行时间，复用的新增扣额为零。跨帧率总时长按每条底片自己的帧率折算，不能把不同帧率直接相加当成秒数。

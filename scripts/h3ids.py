@@ -36,6 +36,11 @@ def verified_attempt(plan,key,shot,video,folder):
     return task
 
 
+def execution_ref(row):
+    """The batch is part of a portable cross-catalog reference."""
+    return "/".join((*execution(row), row["batch_id"]))
+
+
 def unique(tasks):
     """Repeated downloads are equal, a new batch with a reused attempt ID is not."""
     attempts = {}

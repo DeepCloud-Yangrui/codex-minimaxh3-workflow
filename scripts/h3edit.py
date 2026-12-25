@@ -204,6 +204,9 @@ def check_sources(cuts, root):
         must(rate == row["source_fps"] and row["source_frame"] < count, label + "source fps or frame")
         x, y, cw, ch = row["crop"]
         must(x + cw <= w and y + ch <= h, label + "crop outside source")
+    if "source_registry" in cuts:
+        from h3sources import check_registry
+        check_registry(cuts, root, sizes)
     return files, sizes
 
 

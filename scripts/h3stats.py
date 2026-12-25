@@ -67,9 +67,21 @@ def coverage(values):
             "known_sum": sum(vals) if vals else None, "complete": bool(vals) and len(vals) == len(values)}
 
 
-def lookup_cuts(cuts):
+def lookup_cuts(cuts, archive=None, current=None, *, resolved=None):
     """An empty selection is distinct from a missing selection."""
+    if archive is not None and resolved is None:
+        from h3sources import resolve_sources
+        resolved = resolve_sources(cuts, current or {'tasks': []}, archive)
     selected = {}
+    if resolved is not None:
+        for frame in resolved["frames"]:
+            if frame["origin"] == "unknown":
+                continue
+            item = selected.setdefault(frame["execution"], dict(
+                shot_id=frame["shot"], take_id=frame["take"], fps=frame["source_fps"],
+                source_sha256=frame["source_sha256"], selected_frames=[]))
+            item["selected_frames"].append(frame["source_frame"])
+        return selected
     start = count(cuts.get("start", 0), "start")
     for i, frame in enumerate(cuts["frames"], start):
         require(count(frame["frame"], "frame") == i, f"Expected delivery frame {i}")
@@ -83,7 +95,15 @@ def lookup_cuts(cuts):
     return selected
 
 
-def history(cuts):
+def history(cuts, archive=None, current=None):
+    if archive is not None:
+        from h3sources import resolve_sources
+        resolved = resolve_sources(cuts, current or {'tasks': []}, archive)
+        require(resolved["complete"], "Unknown source in history")
+        rows = [dict(data, execution=ref, status="success", reused=True)
+                for ref, data in lookup_cuts(cuts, resolved=resolved).items()]
+        return {"project_id": cuts["project_id"], "tasks": rows}
+
     # A previously made edit can establish selections but cannot reconstruct failed runs.
     rows = [dict(shot_id=s, take_id=t, status="success", reused=True, **data)
             for (s, t), data in lookup_cuts(cuts).items()]
@@ -135,7 +155,7 @@ def trial_summary(plan, attempts, evidence, cut):
     return decide(plan, attempts, evidence, cut)
 
 
-def summarize(records, cuts=None, labor=None):
+def summarize(records, cuts=None, labor=None, *, archive=None, root=None):
     if labor is not None:
         from h3labor import attach
         records, labor_report = attach(records, labor)
@@ -145,7 +165,17 @@ def summarize(records, cuts=None, labor=None):
     if tagged:
         rows, takes, project, sequence = group_ids(records, cuts)
 
-    selected = lookup_cuts(cuts) if cuts is not None else {}
+    lineage = None
+    if archive is not None:
+        from h3ids import execution_ref
+        from h3sources import resolve_sources
+        require(tagged and cuts is not None, "Source registry requires identified tasks and cuts")
+        lineage = resolve_sources(cuts, records, archive, root)
+        require(lineage["complete"] or records.get("delivery_confirmed") is not True,
+                "Incomplete lineage, cannot confirm delivery")
+    selected = lookup_cuts(cuts, resolved=lineage) if cuts is not None else {}
+    if lineage:
+        selected = {key:v for key, v in selected.items() if lineage["executions"][key]["origin"] == "current"}
     if cuts is not None:
         if records.get("project_id") and cuts.get("project_id"):
             require(records["project_id"] == cuts["project_id"], "Different projects")
@@ -212,7 +242,7 @@ def summarize(records, cuts=None, labor=None):
             require(row["technical"] in ("pending","passed","failed"), "Invalid technical decision")
         picks = raw.get("selected_frames")
         if cuts is not None and (not tagged or (status == "success" and video)):
-            edit = selected.pop(key, {})
+            edit = selected.pop(execution_ref(raw) if lineage else key, {})
             picks = edit.get("selected_frames", [])
             for k in ("source_sha256", "fps"):
                 if k in edit:
@@ -289,6 +319,12 @@ def summarize(records, cuts=None, labor=None):
                   "unmapped": [list(key) for key in selected]},
         "categories": groups, "reasons": dict(reasons), "tasks": tasks, "evidence": evidence,
     }
+    if lineage:
+        result["lineage"] = lineage
+        result["usage"]["known_reused_seconds"] = lineage["reused_seconds"]
+        result["usage"]["unmapped"] = [list(x) for x in sorted(
+            {(r["shot"], r["take"]) for r in lineage["issues"]})]
+        result["reused"] = sum(x["origin"] == "archive" for x in lineage["executions"].values())
     if tagged:
         confirmed = records.get("delivery_confirmed") is True
         complete = not selected and known and bool(good) and all(
@@ -309,6 +345,8 @@ def summarize(records, cuts=None, labor=None):
             result["usage"]["rate"] = None
         if confirmed and complete:
             occurrences = sum(r["output_occurrences"] or 0 for r in tasks)
+            if lineage:
+                occurrences += lineage["archive"]
             require(n and n == occurrences, "Delivery selection length mismatch")
         if labor is not None:
             result["labor"] = labor_report
@@ -367,6 +405,10 @@ def page(r):
     for key, label in (("gpu_seconds", "占卡"), ("seconds", "任务执行"), ("queue_seconds", "排队")):
         m = timing[key]
         lines.append(f"| 已知{label}秒数之和 | {value(m['known_sum'])} | 记录 {m['known']}/{m['total']}，并发会重叠 |")
+    if "lineage" in r:
+        table = r["lineage"]
+        lines.append(f"| 剪辑来源 | 当轮 {table['current']} 帧，复用 {table['archive']} 帧，"
+                     f"未匹配 {table['unknown']} 帧 | 复用新增扣额 0，待核区间见 lineage.affected |")
     if "labor" in r:
         from h3labor import PHASES
         sessions = r["labor"]
@@ -419,13 +461,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("records", type=Path, nargs="*", help="tasks.json files, earliest attempt first")
     parser.add_argument("--cuts", type=Path)
+    parser.add_argument("--archive", type=Path, help="Explicitly admitted prior catalogs")
+    parser.add_argument("--root", type=Path, help="Verify source files beneath the edit root")
     parser.add_argument("--labor", type=Path, help="Optional h3labor SQLite log with identified tasks")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     require(args.records or args.cuts, "Provide task records or an existing edit")
     cuts = read(args.cuts) if args.cuts else None
     records = merge(map(read, args.records)) if args.records else history(cuts)
-    report = summarize(records, cuts, args.labor)
+    require(not args.archive or (args.records and args.cuts), "Archive needs cuts and current records")
+    require(not args.root or args.archive, "Use --root with --archive")
+    report = summarize(records, cuts, args.labor, archive=read(args.archive) if args.archive else None,
+                       root=args.root)
     outputs = {"report.md": page(report), "checks.md": portable(report),
                "report.json": json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)}
     args.out.mkdir(parents=True, exist_ok=False)
