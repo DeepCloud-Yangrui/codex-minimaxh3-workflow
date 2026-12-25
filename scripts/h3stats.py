@@ -129,6 +129,12 @@ def group_ids(records, cuts=None):
     return rows, takes, project, seq
 
 
+def trial_summary(plan, attempts, evidence, cut):
+    """Keep operational eligibility separate from the editorial approval column."""
+    from h3trialrules import decide
+    return decide(plan, attempts, evidence, cut)
+
+
 def summarize(records, cuts=None, labor=None):
     if labor is not None:
         from h3labor import attach

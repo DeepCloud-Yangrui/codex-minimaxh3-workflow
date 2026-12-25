@@ -14,12 +14,23 @@ def inventory(path):
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
         db.execute("BEGIN")
         plan = json.loads(db.execute("SELECT data FROM plan WHERE id=1").fetchone()[0])
+        import h3runplan
+        plan = h3runplan.current(db) or plan
+        dispatch = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatches'").fetchone():
+            dispatch = {r[0]:r[1:] for r in db.execute(
+                "SELECT attempt,state,purpose,predecessor,details FROM dispatches")}
         rows = db.execute("SELECT attempt,shot,video,images,output FROM tasks ORDER BY rowid").fetchall()
     records = []
     for key,shot,video,images,out in rows:
         folder = Path(out)
         item = dict(key=key,shot=shot,video=video,images=images,status="unknown")
         records.append(item)
+        if key in dispatch:
+            state,purpose,previous,details = dispatch[key]
+            item.update(purpose=purpose, dispatched=state!="reserved", retry_of=previous)
+            if state=="reserved":
+                continue
         if not all((folder/f).is_file() for f in ("receipt.json","tasks.json")):
             continue
         tag = read(folder/"receipt.json")["tag"]
@@ -29,6 +40,13 @@ def inventory(path):
         require(len(matching)==1, "Unmatched attempt "+key)
         t = matching[0]
         require(t["stage"]==("all" if video else "frames"), "Wrong stage "+key)
+        if key in dispatch:
+            meta = json.loads(details)
+            require(meta["tag"] in (None,tag) and purpose==t["purpose"],"Dispatch mismatch")
+            require(state in ("sent",t["status"]),"Changed dispatch outcome")
+            packed = meta.get("packed")
+            if packed and t.get("recipe_sha256"):
+                require(packed["recipe"]==t["recipe_sha256"],"Changed recipe")
         item.update(status=t["status"],purpose=t["purpose"],batch=tag)
         if video and t["status"]=="success":
             prefix = t["prefix"]
@@ -44,7 +62,10 @@ def inventory(path):
     return plan,records
 
 
-def evaluate(plan, records, notes, first):
+def evaluate(plan, records, notes, first, cut=None):
+    if plan.get("targets"):
+        from h3trialrules import decide
+        return decide(plan, records, notes, cut or {})
     shots = plan["shots"]
     require(shots and len(set(shots))==len(shots) and first and set(first)<=set(shots), "Bad trial groups")
     first_pass, usable, reviewed = {}, {}, {}
@@ -68,8 +89,12 @@ def evaluate(plan, records, notes, first):
             reviewed[key] = note
         else:
             state = "fail" if item["status"]=="failed" else "pending"
-        first_pass.setdefault(sid,state)
-        if state=="pass":
+        purpose = item.get("purpose", "primary")
+        if purpose=="comparison" or item.get("dispatched") is False:
+            continue
+        if purpose=="primary" and not item.get("retry_of"):
+            first_pass.setdefault(sid,state)
+        if state=="pass" and sid in first_pass:
             usable.setdefault(sid,[]).append(key)
     require(set(notes)==set(reviewed), "Unknown, missing, or failed take in reviews")
     reserve = [s for s in shots if s not in first_pass]
@@ -88,11 +113,12 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("ledger",type=Path)
     p.add_argument("reviews",type=Path)
+    p.add_argument("--cut",type=Path,help="selected source frames by attempt and edit revision")
     p.add_argument("--first",nargs="+",required=True)
     p.add_argument("--out",type=Path,required=True)
     a = p.parse_args()
     plan, records = inventory(a.ledger)
-    result = evaluate(plan, records, read(a.reviews), a.first)
+    result = evaluate(plan, records, read(a.reviews), a.first, read(a.cut) if a.cut else None)
     with a.out.open("x",encoding="utf8") as f:
         json.dump(result,f,ensure_ascii=False,indent=2)
     print(result["numerator"],"/",result["denominator"],"next group",result["ready_for_next_group"])
