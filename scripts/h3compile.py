@@ -256,6 +256,11 @@ def prepare(root, board, specname, confirmation=None):
             if source.get("managed") or "intent" in shot:
                 import h3intent
                 row["intent"] = h3intent.check(shot,opt)
+            contact_log = [line for line in report["events"]
+                           if line["event"]["shot_id"] == sid and
+                           ("support" in line["event"] or "support" in line["before"])]
+            if contact_log:
+                row["continuity"] = contact_log
             refs = shot.get("refs",[])+opt.get("bindings",[])
             for ref in refs:
                 pair = ref["asset_id"],ref["version"]
@@ -318,7 +323,9 @@ def build(root, board, spec, out, confirm=None):
     routes = {r["shot_id"]:r for r in ready}
     batches, blocked = h3plan.batches(routes)
     need(not blocked, "依赖未就绪")
-    assets.write(out/"schedule.json",dict(planning_only=True, submitted=0, shots=rows,
+    from h3continuity import changes
+    diff = changes(rows, load(root, confirm) if confirm else {})
+    assets.write(out/"schedule.json",dict(planning_only=True, submitted=0, shots=rows, review_changes=diff,
                                           ready=list(routes), batches=batches))
     assets.write(out/"review.json",{k:v["fingerprint"] for k,v in rows.items() if v.get("fingerprint")})
     return rows

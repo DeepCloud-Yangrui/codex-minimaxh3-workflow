@@ -116,6 +116,14 @@ def reference(row, catalog):
 
 
 def advance(previous, event):
+    state = _advance(previous, event)
+    if "support" in previous or "support" in event:
+        from h3continuity import extend
+        return extend(previous, event, state)
+    return state
+
+
+def _advance(previous, event):
     """Pure state transition. A rejected observation never replaces the last valid record."""
     state = dict(previous)
     action = event["action"]
@@ -236,6 +244,10 @@ def audit(root, data):
                 issue("pending", f"{mark} 缺少画面")
         if not grouped[key] and not shot.get("no_props"):
             issue("pending", "无连续性事件，尚未确认是否有道具")
+        required = shot.get("verify_visible", [])
+        need(isinstance(required, list) and all(isinstance(k, str) and k for k in required),
+             "verify_visible 须为需要拍清楚的实体编号数组")
+        visible = set()
         for event in sorted(grouped[key], key=lambda e: e["frame"]):
             obj = event["asset_id"]
             before = states.get(obj, {})
@@ -252,6 +264,8 @@ def audit(root, data):
                 if evidence in seen and {event["action"], seen[evidence]} & {"land", "embed", "put_down"} and (
                         {event["action"], seen[evidence]} & {"carry", "take", "hold"}):
                     raise ValueError("同一帧既留在原处又被带走，请核对实体与时刻")
+                if "support" in event or "support" in before:
+                    need(evidence not in seen, "同一帧合并为一条共同接触记录")
                 state = advance(before, event)
                 expected = shot.get("expected", {}).get(obj, {})
                 for field in ("owner", "hand", "location"):
@@ -261,12 +275,17 @@ def audit(root, data):
                 if before.get("visibility") in ("occluded", "offscreen") and state["visibility"] == "visible":
                     issue("review", f"{obj} 重现，核对上次清楚可见位置 {before.get('last_visible')}", event)
                 seen[evidence] = event["action"]
+                if state.get("support_visibility") == "visible":
+                    visible.add(obj)
                 states[obj] = state
                 record.update(accepted=True, after=state)
             except ValueError as exc:
                 record["accepted"] = False
                 issue("error", f"{obj} {exc}", event)
-    return dict(schema_version=1, assets=list(catalog.values()), scenes=scenes, shots=keys,
+        for obj in sorted(set(required) - visible):
+            issue("pending", f"{obj} 缺少清楚可见的动作依据，反应镜或裁切不可替代")
+    from h3continuity import summarize
+    return dict(continuity=summarize(trace, shots), schema_version=1, assets=list(catalog.values()), scenes=scenes, shots=keys,
                 events=trace, states=states, issues=issues, visual_review="pending")
 
 
@@ -333,6 +352,19 @@ def page(title, shots, report, extra=""):
                 fields = " · ".join(str(e.get(k, "")) for k in ("asset_id", "action", "owner", "hand", "location", "source") if e.get(k))
                 mark = "记录" if row["accepted"] else "未采纳"
                 body.append(f'<small>F{e["frame"]}　{mark}　{esc(fields)}</small>')
+        extra = report.get("continuity", {})
+        for interval in extra.get("periods", []):
+            if interval["shot_id"] == key:
+                summary = json.dumps(interval["observed"], ensure_ascii=False)
+                limit = interval["end_exclusive"]
+                label = "已登记" if interval["accepted"] else "未采纳"
+                body.append(f'<p>{esc(interval["asset_id"])} F{interval["start"]} 至 '
+                            f'{limit if limit is not None else "镜尾"} 前 · {label}　{esc(summary)}</p>')
+        for join in extra.get("joins", []):
+            if join["right"][0] == key:
+                info = "，".join(join["review"]) or "未见记录冲突，待看画面"
+                body.append(f'<p><b>{esc(join["left"][0])} → {esc(key)}</b> '
+                            f'{esc(join["asset_id"])}　{esc(info)}</p>')
         body.append("</article>")
     return "".join(body) + "</html>"
 
