@@ -253,6 +253,9 @@ def prepare(root, board, specname, confirmation=None):
             baseline = deepcopy(shot)
             opt = choices.get(sid)
             need(isinstance(opt,dict), f"{sid} 缺拍摄参数")
+            if source.get("managed") or "intent" in shot:
+                import h3intent
+                row["intent"] = h3intent.check(shot,opt)
             refs = shot.get("refs",[])+opt.get("bindings",[])
             for ref in refs:
                 pair = ref["asset_id"],ref["version"]
